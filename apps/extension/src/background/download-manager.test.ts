@@ -451,7 +451,7 @@ describe('start', () => {
 			variantKey: variantKey({
 				id: 'v0',
 				url: 'https://cdn.example.com/1080/index.m3u8',
-				estimatedSize: 3 * 1024 * 1024 * 1024,
+				estimatedSize: 128 * 1024 * 1024 * 1024,
 			}),
 		});
 

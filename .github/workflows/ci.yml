@@ -47,6 +47,10 @@ jobs:
       - name: Playwright ブラウザをインストール
         run: pnpm --filter extension exec playwright install --with-deps chromium
 
+      # 分離音声の保存結果を ffprobe で検査する。ランナーには入っていない
+      - name: FFmpeg（ffprobe）をインストール
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
       # 拡張機能のロードにはビルド済みの dist/ が必要
       - name: 拡張機能をビルド
         run: pnpm build

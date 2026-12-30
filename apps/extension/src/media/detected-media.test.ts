@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import type { DetectedMedia } from '../shared/types';
-import type { Result } from '../shared/utils';
 import {
 	applyManifestAnalysis,
 	applyManifestFailure,
@@ -21,11 +20,6 @@ const BASE: DetectionInput = {
 	detectedBy: 'network',
 	detectedAt: 1_000,
 };
-
-function unwrap<T, E>(result: Result<T, E>): T {
-	if (!result.ok) throw new Error('expected success');
-	return result.value;
-}
 
 function create(overrides: Partial<DetectionInput> = {}): DetectedMedia {
 	const result = createDetectedMedia({ ...BASE, ...overrides });
@@ -184,24 +178,6 @@ describe('createDetectedMedia', () => {
 				ok: true,
 				value: { sourceUrl: 'https://r1---sn-abc.googlevideo.com/videoplayback.mp4' },
 			});
-		});
-
-		it('同一ストリームのチャンク統合では大きい推定サイズを残す', () => {
-			const first = unwrap(
-				createDetectedMedia({
-					...BASE,
-					estimatedSize: 123_456,
-					sourceUrl: 'https://cdn.example.com/a.mp4',
-				}),
-			);
-			const second = unwrap(
-				createDetectedMedia({
-					...BASE,
-					estimatedSize: 6_789,
-					sourceUrl: 'https://cdn.example.com/a.mp4',
-				}),
-			);
-			expect(upsertDetectedMedia([first], second)[0]?.estimatedSize).toBe(123_456);
 		});
 
 		it('スキームは http でも URL として壊れているものを拒否する', () => {
@@ -368,6 +344,13 @@ describe('mergeDetectedMedia', () => {
 });
 
 describe('upsertDetectedMedia', () => {
+	it('同一ストリームのチャンク統合では大きい推定サイズを残す', () => {
+		const first = create({ estimatedSize: 123_456 });
+		const second = create({ estimatedSize: 6_789 });
+
+		expect(upsertDetectedMedia([first], second)[0]?.estimatedSize).toBe(123_456);
+	});
+
 	it('新規のメディアを末尾へ追加する', () => {
 		const a = create({ sourceUrl: 'https://cdn.example.com/a.m3u8' });
 		const b = create({ sourceUrl: 'https://cdn.example.com/b.m3u8' });
