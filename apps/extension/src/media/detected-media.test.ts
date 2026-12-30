@@ -1,14 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import type { DetectedMedia } from '../shared/types';
+import type { Result } from '../shared/utils';
 import {
 	applyManifestAnalysis,
 	applyManifestFailure,
+	applySabrCaptureReady,
 	createDetectedMedia,
 	type DetectionInput,
 	type DetectionRejection,
 	mergeDetectedMedia,
 	upsertDetectedMedia,
 } from './detected-media.model';
+import { isDownloadable } from './downloadable';
 
 const BASE: DetectionInput = {
 	tabId: 1,
@@ -19,6 +22,11 @@ const BASE: DetectionInput = {
 	detectedAt: 1_000,
 };
 
+function unwrap<T, E>(result: Result<T, E>): T {
+	if (!result.ok) throw new Error('expected success');
+	return result.value;
+}
+
 function create(overrides: Partial<DetectionInput> = {}): DetectedMedia {
 	const result = createDetectedMedia({ ...BASE, ...overrides });
 	if (!result.ok) throw new Error(`expected ok, got ${JSON.stringify(result.error)}`);
@@ -26,6 +34,41 @@ function create(overrides: Partial<DetectionInput> = {}): DetectedMedia {
 }
 
 describe('createDetectedMedia', () => {
+	it('UMP を検出し、パケットのサイズを本編容量として表示・直接保存しない', () => {
+		const media = create({
+			sourceUrl: 'https://r1.googlevideo.com/videoplayback?rn=1',
+			contentType: 'application/vnd.yt-ump; charset=binary',
+			estimatedSize: 6000,
+		});
+		expect(media.type).toBe('ump');
+		expect(media.estimatedSize).toBeUndefined();
+		expect(media.unsupportedReason).toContain('まだ対応していません');
+		expect(isDownloadable(media)).toBe(false);
+	});
+
+	it.each(['failure', 'open', 'no_input', 'success'])(
+		'YouTube の検索効果音 %s を除外する',
+		(name) => {
+			expect(
+				createDetectedMedia({
+					...BASE,
+					sourceUrl: `https://www.youtube.com/s/search/audio/${name}.mp3`,
+					contentType: 'audio/mpeg',
+				}),
+			).toEqual({ ok: false, error: { type: 'site-sound' } });
+		},
+	);
+
+	it('別サイトの同名音声や、YouTubeの他の音声は除外しない', () => {
+		for (const sourceUrl of [
+			'https://notyoutube.com/s/search/audio/open.mp3',
+			'https://www.youtube.com/music/open.mp3',
+		]) {
+			expect(create({ sourceUrl, contentType: 'audio/mpeg', estimatedSize: 6000 }).type).toBe(
+				'audio',
+			);
+		}
+	});
 	it('検出候補から DetectedMedia を生成する', () => {
 		const media = create();
 
@@ -120,23 +163,45 @@ describe('createDetectedMedia', () => {
 			expect(result).toEqual({ ok: false, error: { type: 'unsupported-format' } });
 		});
 
-		it('ブロックリスト対象ページを拒否する', () => {
+		it('YouTube のページを検出対象として受け入れる', () => {
 			const result = createDetectedMedia({
 				...BASE,
 				pageUrl: 'https://www.youtube.com/watch?v=abc',
 			});
-			expect(result).toEqual({ ok: false, error: { type: 'blocked-site' } });
+			expect(result).toMatchObject({
+				ok: true,
+				value: { pageUrl: 'https://www.youtube.com/watch?v=abc' },
+			});
 		});
 
-		it('ブロックリスト対象のメディア URL を拒否する', () => {
-			// 別サイトへ埋め込まれた場合、ページ URL はブロック対象にならない。
-			// メディア URL 自体を見ないと素通りする
+		it('YouTube の配信 URL を検出対象として受け入れる', () => {
 			const result = createDetectedMedia({
 				...BASE,
 				pageUrl: 'https://blog.example.com/article',
 				sourceUrl: 'https://r1---sn-abc.googlevideo.com/videoplayback.mp4',
 			});
-			expect(result).toEqual({ ok: false, error: { type: 'blocked-site' } });
+			expect(result).toMatchObject({
+				ok: true,
+				value: { sourceUrl: 'https://r1---sn-abc.googlevideo.com/videoplayback.mp4' },
+			});
+		});
+
+		it('同一ストリームのチャンク統合では大きい推定サイズを残す', () => {
+			const first = unwrap(
+				createDetectedMedia({
+					...BASE,
+					estimatedSize: 123_456,
+					sourceUrl: 'https://cdn.example.com/a.mp4',
+				}),
+			);
+			const second = unwrap(
+				createDetectedMedia({
+					...BASE,
+					estimatedSize: 6_789,
+					sourceUrl: 'https://cdn.example.com/a.mp4',
+				}),
+			);
+			expect(upsertDetectedMedia([first], second)[0]?.estimatedSize).toBe(123_456);
 		});
 
 		it('スキームは http でも URL として壊れているものを拒否する', () => {
@@ -370,5 +435,24 @@ describe('upsertDetectedMedia', () => {
 		upsertDetectedMedia(list, create({ sourceUrl: 'https://cdn.example.com/other.m3u8' }));
 
 		expect(list).toEqual(before);
+	});
+});
+
+describe('applySabrCaptureReady', () => {
+	it('UMP の未対応表示を外す（取得の雛形が揃ったとき）', () => {
+		const media = create({
+			sourceUrl: 'https://rr1---sn-x.googlevideo.com/videoplayback?sabr=1',
+			contentType: 'application/vnd.yt-ump',
+		});
+		expect(media.unsupportedReason).toBeDefined();
+
+		const ready = applySabrCaptureReady(media);
+		expect(ready.unsupportedReason).toBeUndefined();
+		expect(isDownloadable(ready)).toBe(true);
+	});
+
+	it('UMP 以外の理由には触らない', () => {
+		const failed = applyManifestFailure(create(), '取得できませんでした');
+		expect(applySabrCaptureReady(failed).unsupportedReason).toBe('取得できませんでした');
 	});
 });

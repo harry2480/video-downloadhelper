@@ -9,7 +9,7 @@
  * クラスインスタンス・Map・Set・関数を持たせないこと。
  */
 
-export type MediaType = 'direct' | 'hls' | 'dash' | 'audio' | 'unknown';
+export type MediaType = 'direct' | 'hls' | 'dash' | 'ump' | 'audio' | 'unknown';
 
 export type DetectionSource = 'network' | 'video-element' | 'audio-element' | 'manifest';
 
@@ -31,6 +31,9 @@ export type MediaVariant = {
 	/** 音声のみの Representation / Variant か */
 	audioOnly?: boolean;
 
+	/** HLS の分離音声プレイリスト。未指定なら映像側へ多重化済み */
+	audioUrl?: string;
+
 	/**
 	 * 配信側が付けた識別子（DASH の `Representation@id`）。
 	 *
@@ -49,6 +52,26 @@ export type MediaVariant = {
  * タブ ID とページ URL は送信元（`sender`）から Background 側で補うため
  * ここには含めない。Content Script から送られた値は信用しない。
  */
+/**
+ * ページのプレイヤーが送った配信リクエストの雛形（要件定義 8 章の UMP 対応）。
+ *
+ * UMP（SABR）の配信は、URL だけでは続きを取得できない。どの品質を・どこから
+ * 欲しいかは POST の本文で伝える形になっており、その本文には配信側が発行した
+ * 設定が入っていて拡張機能側では再現できない。そこで **ページが実際に送った
+ * 1 回ぶんをそのまま雛形として預かり**、取得済みの範囲だけを差し替えて送る。
+ *
+ * **ページ由来の値であり、そのままでは信用しない。** 宛先は取得の直前に
+ * `media/ump/endpoint.ts` で配信元へ限定する。
+ */
+export type SabrCapture = {
+	/** POST 先（`https://*.googlevideo.com/videoplayback`） */
+	url: string;
+	/** リクエスト本文。境界をまたぐため base64 で持つ */
+	body: string;
+	/** 捕まえた時刻（epoch ms）。古い雛形は署名切れで使えない */
+	capturedAt: number;
+};
+
 export type MediaElementCandidate = {
 	sourceUrl: string;
 	detectedBy: 'video-element' | 'audio-element';

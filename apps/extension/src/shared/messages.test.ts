@@ -15,6 +15,16 @@ function message(candidates: unknown[]): unknown {
 	return { kind: 'media-elements-detected', candidates };
 }
 
+/**
+ * `<video>` 検出のメッセージとして読めたものだけを返す。
+ *
+ * 判別可能ユニオンなので、種別を確かめてからでないと候補を触れない。
+ */
+function parseElements(raw: unknown) {
+	const parsed = parseContentMessage(raw);
+	return parsed?.kind === 'media-elements-detected' ? parsed : undefined;
+}
+
 const VALID = {
 	sourceUrl: 'https://cdn.example.com/v.mp4',
 	detectedBy: 'video-element',
@@ -22,14 +32,14 @@ const VALID = {
 
 describe('parseContentMessage', () => {
 	it('正しいメッセージを通す', () => {
-		expect(parseContentMessage(message([VALID]))).toEqual({
+		expect(parseElements(message([VALID]))).toEqual({
 			kind: 'media-elements-detected',
 			candidates: [VALID],
 		});
 	});
 
 	it('任意項目を引き継ぐ', () => {
-		const parsed = parseContentMessage(
+		const parsed = parseElements(
 			message([{ ...VALID, duration: 120, width: 1920, height: 1080, title: 'タイトル' }]),
 		);
 
@@ -44,28 +54,26 @@ describe('parseContentMessage', () => {
 
 	describe('メッセージ全体の検証', () => {
 		it.each([undefined, null, 0, 'text', [], true])('%s を破棄する', (raw) => {
-			expect(parseContentMessage(raw)).toBeUndefined();
+			expect(parseElements(raw)).toBeUndefined();
 		});
 
 		it('kind が違うものを破棄する', () => {
-			expect(parseContentMessage({ kind: 'other', candidates: [VALID] })).toBeUndefined();
+			expect(parseElements({ kind: 'other', candidates: [VALID] })).toBeUndefined();
 		});
 
 		it('candidates が配列でないものを破棄する', () => {
-			expect(
-				parseContentMessage({ kind: 'media-elements-detected', candidates: {} }),
-			).toBeUndefined();
+			expect(parseElements({ kind: 'media-elements-detected', candidates: {} })).toBeUndefined();
 		});
 
 		it('有効な候補が 1 件もなければ破棄する', () => {
-			expect(parseContentMessage(message([]))).toBeUndefined();
-			expect(parseContentMessage(message([{ sourceUrl: 123 }]))).toBeUndefined();
+			expect(parseElements(message([]))).toBeUndefined();
+			expect(parseElements(message([{ sourceUrl: 123 }]))).toBeUndefined();
 		});
 	});
 
 	describe('候補ごとの検証', () => {
 		it('不正な候補だけを落として残りを通す', () => {
-			const parsed = parseContentMessage(
+			const parsed = parseElements(
 				message([{ sourceUrl: 123 }, VALID, null, { detectedBy: 'video-element' }]),
 			);
 
@@ -73,23 +81,23 @@ describe('parseContentMessage', () => {
 		});
 
 		it('detectedBy を列挙値に限定する', () => {
-			expect(parseContentMessage(message([{ ...VALID, detectedBy: 'network' }]))).toBeUndefined();
-			expect(parseContentMessage(message([{ ...VALID, detectedBy: '__proto__' }]))).toBeUndefined();
+			expect(parseElements(message([{ ...VALID, detectedBy: 'network' }]))).toBeUndefined();
+			expect(parseElements(message([{ ...VALID, detectedBy: '__proto__' }]))).toBeUndefined();
 		});
 
 		it('空の sourceUrl を破棄する', () => {
-			expect(parseContentMessage(message([{ ...VALID, sourceUrl: '' }]))).toBeUndefined();
+			expect(parseElements(message([{ ...VALID, sourceUrl: '' }]))).toBeUndefined();
 		});
 
 		it('長すぎる sourceUrl を破棄する', () => {
-			const parsed = parseContentMessage(
+			const parsed = parseElements(
 				message([{ ...VALID, sourceUrl: `https://a.example.com/${'x'.repeat(5_000)}` }]),
 			);
 			expect(parsed).toBeUndefined();
 		});
 
 		it('数値でない duration / width / height を落とす', () => {
-			const parsed = parseContentMessage(
+			const parsed = parseElements(
 				message([{ ...VALID, duration: '120', width: null, height: {} }]),
 			);
 
@@ -97,7 +105,7 @@ describe('parseContentMessage', () => {
 		});
 
 		it('NaN / Infinity / 0 以下を落とす', () => {
-			const parsed = parseContentMessage(
+			const parsed = parseElements(
 				message([{ ...VALID, duration: Number.NaN, width: Number.POSITIVE_INFINITY, height: -1 }]),
 			);
 
@@ -105,34 +113,32 @@ describe('parseContentMessage', () => {
 		});
 
 		it('文字列でない title を落とす', () => {
-			const parsed = parseContentMessage(message([{ ...VALID, title: { toString: 'evil' } }]));
+			const parsed = parseElements(message([{ ...VALID, title: { toString: 'evil' } }]));
 
 			expect(parsed?.candidates[0]).toEqual(VALID);
 		});
 
 		it('長すぎる title を切り詰める', () => {
-			const parsed = parseContentMessage(message([{ ...VALID, title: 'あ'.repeat(1_000) }]));
+			const parsed = parseElements(message([{ ...VALID, title: 'あ'.repeat(1_000) }]));
 
 			expect(parsed?.candidates[0]?.title).toHaveLength(200);
 		});
 
 		it('想定外のキーを取り込まない', () => {
-			const parsed = parseContentMessage(
-				message([{ ...VALID, tabId: 999, detectedAt: 1, evil: 'x' }]),
-			);
+			const parsed = parseElements(message([{ ...VALID, tabId: 999, detectedAt: 1, evil: 'x' }]));
 
 			expect(parsed?.candidates[0]).toEqual(VALID);
 		});
 	});
 
 	describe('件数の上限', () => {
-		it('有効な候補を 50 件までに絞る', () => {
-			const many = Array.from({ length: 500 }, (_, index) => ({
+		it('有効な候補を 500 件までに絞る', () => {
+			const many = Array.from({ length: 5_000 }, (_, index) => ({
 				...VALID,
 				sourceUrl: `https://cdn.example.com/${index}.mp4`,
 			}));
 
-			expect(parseContentMessage(message(many))?.candidates).toHaveLength(50);
+			expect(parseElements(message(many))?.candidates).toHaveLength(500);
 		});
 
 		it('無効な候補が先頭に並んでも有効な候補を押し出さない', () => {
@@ -142,7 +148,7 @@ describe('parseContentMessage', () => {
 				{ ...VALID, sourceUrl: 'https://cdn.example.com/real.mp4' },
 			];
 
-			const parsed = parseContentMessage(message(padded));
+			const parsed = parseElements(message(padded));
 
 			expect(parsed?.candidates).toEqual([
 				{ ...VALID, sourceUrl: 'https://cdn.example.com/real.mp4' },
@@ -152,7 +158,7 @@ describe('parseContentMessage', () => {
 		it('巨大な配列でも走査を打ち切る', () => {
 			const huge = Array.from({ length: 100_000 }, () => ({ sourceUrl: 123 }));
 
-			expect(parseContentMessage(message(huge))).toBeUndefined();
+			expect(parseElements(message(huge))).toBeUndefined();
 		});
 	});
 });
@@ -425,6 +431,19 @@ describe('parseAssemblyCommand', () => {
 		expect(parsed).toMatchObject({ allowPrivateHosts: true });
 	});
 
+	it('HLS の分離音声マニフェスト URL を通す', () => {
+		expect(
+			parseAssemblyCommand({
+				kind: 'assemble',
+				taskId: 't1',
+				manifestUrl: 'https://cdn.example.com/video.m3u8',
+				format: 'hls',
+				audioManifestUrl: 'https://cdn.example.com/audio.m3u8',
+				maxBytes: 100,
+			}),
+		).toMatchObject({ audioManifestUrl: 'https://cdn.example.com/audio.m3u8' });
+	});
+
 	it('組み立て結果はオブジェクト URL に限る', () => {
 		// そのまま chrome.downloads へ渡すため、信頼境界で形を確かめる
 		expect(
@@ -458,5 +477,68 @@ describe('parseAssemblyCommand', () => {
 		expect(parseAssemblyCommand({ kind: 'cancel-assembly' })).toBeUndefined();
 		expect(parseAssemblyCommand({ kind: 'release-object-url' })).toBeUndefined();
 		expect(parseAssemblyCommand({ kind: 'unknown' })).toBeUndefined();
+	});
+});
+
+describe('parseContentMessage（配信リクエストの雛形）', () => {
+	const VALID_CAPTURE = {
+		kind: 'sabr-request-captured',
+		url: 'https://rr1---sn-x.googlevideo.com/videoplayback?sabr=1',
+		body: 'AAAA',
+	};
+
+	it('正しい形を通す', () => {
+		expect(parseContentMessage(VALID_CAPTURE)).toEqual(VALID_CAPTURE);
+	});
+
+	it('http(s) 以外の URL を破棄する', () => {
+		expect(parseContentMessage({ ...VALID_CAPTURE, url: 'file:///etc/passwd' })).toBeUndefined();
+		expect(parseContentMessage({ ...VALID_CAPTURE, url: 'javascript:alert(1)' })).toBeUndefined();
+	});
+
+	it('空・長すぎる値を破棄する', () => {
+		expect(parseContentMessage({ ...VALID_CAPTURE, url: '' })).toBeUndefined();
+		expect(parseContentMessage({ ...VALID_CAPTURE, body: '' })).toBeUndefined();
+		expect(
+			parseContentMessage({ ...VALID_CAPTURE, url: `https://a.example/${'x'.repeat(9_000)}` }),
+		).toBeUndefined();
+		expect(parseContentMessage({ ...VALID_CAPTURE, body: 'A'.repeat(300 * 1024) })).toBeUndefined();
+	});
+
+	it('形が違うものを破棄する', () => {
+		expect(parseContentMessage({ ...VALID_CAPTURE, body: 123 })).toBeUndefined();
+		expect(parseContentMessage({ ...VALID_CAPTURE, url: null })).toBeUndefined();
+	});
+});
+
+describe('parseAssemblyCommand（UMP）', () => {
+	const VALID = {
+		kind: 'assemble-ump',
+		taskId: 'task-1',
+		capture: {
+			url: 'https://rr1---sn-x.googlevideo.com/videoplayback?sabr=1',
+			body: 'AAAA',
+			capturedAt: 1_000,
+		},
+		maxBytes: 1_000,
+	};
+
+	it('正しい依頼を通す', () => {
+		expect(parseAssemblyCommand(VALID)).toEqual(VALID);
+	});
+
+	it('雛形が無い依頼を受け取らない', () => {
+		expect(parseAssemblyCommand({ ...VALID, capture: undefined })).toBeUndefined();
+		expect(parseAssemblyCommand({ ...VALID, capture: { url: VALID.capture.url } })).toBeUndefined();
+	});
+
+	it('取得先が http(s) でない依頼を受け取らない', () => {
+		expect(
+			parseAssemblyCommand({ ...VALID, capture: { ...VALID.capture, url: 'file:///etc/passwd' } }),
+		).toBeUndefined();
+	});
+
+	it('上限が数値でない依頼を受け取らない', () => {
+		expect(parseAssemblyCommand({ ...VALID, maxBytes: '1000' })).toBeUndefined();
 	});
 });

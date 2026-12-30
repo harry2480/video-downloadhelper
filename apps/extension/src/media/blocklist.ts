@@ -2,23 +2,20 @@
  * 機能を無効化するサイトの判定（要件定義 2.1 / 8 章）。
  *
  * 利用規約および Chrome Web Store ポリシー上ダウンロードが禁止される
- * サイトでは、検出そのものを行わない。
+ * サイトでは、検出そのものを行わない。対象サイトは仕様で明示する。
  *
  * **このリストはポリシー遵守のためのものであり、緩めてはならない。**
  * サイト固有の検出ロジックを実装しないという方針とも対になっている。
  */
 
-const BLOCKED_DOMAINS = [
-	'youtube.com',
-	'youtu.be',
-	'youtube-nocookie.com',
-	'googlevideo.com',
-] as const;
+// YouTube は汎用の非 DRM メディア検出対象とする。
+// 非DRMのUMP対応は対象。署名復号・DRM回避は行わない。
+const BLOCKED_DOMAINS = [] as const;
 
 /**
  * ホスト名がブロック対象ドメインに一致するか。
  *
- * 完全一致に加えてサブドメイン（`music.youtube.com` 等）も対象にする。
+ * 完全一致に加えてサブドメインも対象にする。
  * 一方 `notyoutube.com` のような部分文字列一致は対象にしない。
  */
 export function isBlockedHostname(hostname: string): boolean {

@@ -1,3 +1,5 @@
+import type { SabrCapture } from '../types';
+
 /**
  * セグメントの取得・結合の依頼先。
  *
@@ -11,6 +13,8 @@ export type AssemblyJob = {
 	taskId: string;
 	/** HLS の Media Playlist、または DASH の MPD の絶対 URL */
 	manifestUrl: string;
+	/** HLS の分離音声プレイリスト */
+	audioManifestUrl?: string;
 	/** マニフェストの種類。組み立て側の解析を分ける */
 	format: 'hls' | 'dash';
 	/**
@@ -31,9 +35,25 @@ export type AssemblyJob = {
 	allowPrivateHosts: boolean;
 };
 
+/**
+ * UMP（SABR）の取得の依頼。
+ *
+ * マニフェストが無く、続きは雛形の本文で求める形になるため依頼の形が違う
+ * （`processor/ump-download.ts`）。取得先は雛形の URL に限られるため
+ * `allowPrivateHosts` は持たない。
+ */
+export type UmpAssemblyJob = {
+	taskId: string;
+	capture: SabrCapture;
+	maxBytes: number;
+};
+
 export type AssemblerPort = {
 	/** 組み立てを依頼する。進捗と結果は通知として返る */
 	start: (job: AssemblyJob) => Promise<void>;
+
+	/** UMP の取得を依頼する */
+	startUmp: (job: UmpAssemblyJob) => Promise<void>;
 
 	/** 進行中の組み立てを止める。すでに終わっていても失敗にしない */
 	cancel: (taskId: string) => Promise<void>;

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { DetectionInput } from '../media/detected-media.model';
 import type { FetchTextResult, MediaFetcherPort } from '../shared/ports/media-fetcher.port';
 import type { DetectedMediaRepository } from '../shared/storage/detected-media.repository';
+import type { SabrCaptureRepository } from '../shared/storage/sabr-capture.repository';
 import type { DetectedMedia } from '../shared/types';
 import { ManifestResolver } from './manifest-resolver';
 import { MediaRegistry } from './media-registry';
@@ -20,7 +21,7 @@ const HLS_URL = 'https://example.com/video/master.m3u8';
 const OTHER_HLS_URL = 'https://example.com/video/other.m3u8';
 
 /** 実装の `RETRY_INTERVAL_MS` を跨ぐ時間。 */
-const PAST_RETRY_INTERVAL = 10_000;
+const PAST_RETRY_INTERVAL = 3_000;
 
 const MASTER_PLAYLIST = [
 	'#EXTM3U',
@@ -73,7 +74,19 @@ function createHarness(options: { autoResolve?: boolean } = {}) {
 	// 再現しないと、検出が高頻度なときの取得回数を検証できない。
 	// 逐次ループそのものを見たいケースだけ `autoResolve: false` で切る
 	const running: Promise<unknown>[] = [];
-	const registry = new MediaRegistry(repository, (tabId, media) => {
+	const captureRepository: SabrCaptureRepository = {
+		async findByTab() {
+			return undefined;
+		},
+		async saveForTab() {
+			// このテストでは UMP を扱わない
+		},
+		async clearTab() {
+			// このテストでは UMP を扱わない
+		},
+	};
+
+	const registry = new MediaRegistry(repository, captureRepository, (tabId, media) => {
 		if (media.length === 0) {
 			resolver.forgetTab(tabId);
 			return;
@@ -209,19 +222,19 @@ describe('一時的な失敗', () => {
 		harness.respondWith(networkFailure);
 		await harness.detect(HLS_URL);
 
-		for (let i = 0; i < 5; i += 1) {
+		for (let i = 0; i < 12; i += 1) {
 			harness.advance(PAST_RETRY_INTERVAL);
 			await harness.resolveNow();
 		}
 
-		expect(harness.requested).toHaveLength(3);
+		expect(harness.requested).toHaveLength(10);
 	});
 
 	it('更新操作で打ち切りを解除する', async () => {
 		const harness = createHarness();
 		harness.respondWith(networkFailure);
 		await harness.detect(HLS_URL);
-		for (let i = 0; i < 5; i += 1) {
+		for (let i = 0; i < 12; i += 1) {
 			harness.advance(PAST_RETRY_INTERVAL);
 			await harness.resolveNow();
 		}
@@ -237,7 +250,7 @@ describe('一時的な失敗', () => {
 		const harness = createHarness();
 		harness.respondWith(networkFailure);
 		await harness.detect(HLS_URL);
-		for (let i = 0; i < 5; i += 1) {
+		for (let i = 0; i < 12; i += 1) {
 			harness.advance(PAST_RETRY_INTERVAL);
 			await harness.resolveNow();
 		}
@@ -245,7 +258,7 @@ describe('一時的な失敗', () => {
 		await harness.registry.clearTab(TAB_ID);
 		await harness.detect(HLS_URL);
 
-		expect(harness.requested).toHaveLength(4);
+		expect(harness.requested).toHaveLength(11);
 	});
 
 	it('タブあたりの再試行総数に上限がある', async () => {
@@ -253,7 +266,7 @@ describe('一時的な失敗', () => {
 		const harness = createHarness();
 		harness.respondWith(networkFailure);
 
-		for (let i = 0; i < 26; i += 1) {
+		for (let i = 0; i < 200; i += 1) {
 			await harness.registry.register(
 				input(`https://example.com/video/${i}.m3u8`),
 				harness.registry.currentGeneration(TAB_ID),
@@ -262,14 +275,14 @@ describe('一時的な失敗', () => {
 		await harness.resolveNow();
 
 		const firstAttempts = harness.requested.length;
-		for (let i = 0; i < 3; i += 1) {
+		for (let i = 0; i < 9; i += 1) {
 			harness.advance(PAST_RETRY_INTERVAL);
 			await harness.resolveNow();
 		}
 
-		expect(firstAttempts).toBe(26);
-		// 初回 26 件 + 再試行 50 件（タブあたりの上限）
-		expect(harness.requested).toHaveLength(76);
+		expect(firstAttempts).toBe(200);
+		// 初回 200 件 + 再試行 1,000 件（タブあたりの上限）
+		expect(harness.requested).toHaveLength(1_200);
 	});
 });
 

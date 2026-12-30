@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { DecryptorPort } from '../shared/ports/decryptor.port';
 import type { SegmentFetcherPort, SegmentFetchOptions } from '../shared/ports/segment-fetcher.port';
+import type { SegmentSinkPort } from '../shared/ports/segment-sink.port';
 import { err, ok } from '../shared/utils';
 import type { PlannedSegment } from './download-plan';
-import { downloadSegments, totalByteLength } from './segment-download';
+import { downloadSegments } from './segment-download';
 
 /**
  * 取得制御は Port の実装を差し替えれば Node.js 上で検証できる。
@@ -11,6 +12,9 @@ import { downloadSegments, totalByteLength } from './segment-download';
  * ここで押さえるのは「順序が狂わないこと」「同時接続数を守ること」
  * 「諦めどきを間違えないこと」。連結して 1 本の動画にする以上、
  * 順序の乱れは即座に壊れたファイルになる。
+ *
+ * **書き出しは sink へ順番どおりに流れる。** 取得した並びを返さないので、
+ * 順序の検証は「何がどの順で書かれたか」で行う。
  */
 
 function bytes(size: number, fill: number): Uint8Array<ArrayBuffer> {
@@ -56,6 +60,27 @@ function createFetcher(options: { delays?: Record<string, number>; fail?: Set<st
 	return { fetcher, requested, ranges, limits, peak: () => peak };
 }
 
+/**
+ * 書き出し先の Fake。
+ *
+ * 書かれた順にそのまま覚える。実装が完了順に書けば、この並びが崩れる。
+ */
+function createSink(options: { failAt?: number; delayMs?: number } = {}) {
+	const written: Uint8Array<ArrayBuffer>[] = [];
+
+	const sink: SegmentSinkPort = {
+		async write(part) {
+			if (written.length === options.failAt) throw new Error('書き出せません');
+			if (options.delayMs !== undefined) {
+				await new Promise((resolve) => setTimeout(resolve, options.delayMs));
+			}
+			written.push(part);
+		},
+	};
+
+	return { sink, written, markers: () => written.map((part) => part[0]) };
+}
+
 const urls = (count: number) =>
 	Array.from({ length: count }, (_, index) => `https://cdn.example.com/seg${index}.ts`);
 
@@ -63,8 +88,8 @@ const urls = (count: number) =>
 const plain = (count: number): PlannedSegment[] => urls(count).map((url) => ({ url }));
 
 describe('downloadSegments', () => {
-	it('取得したセグメントを元の順に並べる', async () => {
-		// 遅い順に返ってくる状況を作る。完了順に並べる実装なら壊れる
+	it('取得したセグメントを元の順に書き出す', async () => {
+		// 遅い順に返ってくる状況を作る。完了順に書く実装なら壊れる
 		const { fetcher } = createFetcher({
 			delays: {
 				'https://cdn.example.com/seg0.ts': 30,
@@ -72,30 +97,69 @@ describe('downloadSegments', () => {
 				'https://cdn.example.com/seg2.ts': 0,
 			},
 		});
+		const { sink, markers } = createSink();
 
-		const result = await downloadSegments({ segments: plain(3), fetcher, maxBytes: 1_000 });
+		const result = await downloadSegments({
+			segments: plain(3),
+			fetcher,
+			sink,
+			maxBytes: 1_000,
+			concurrency: 3,
+		});
 
-		expect(result.ok).toBe(true);
-		if (!result.ok) return;
-		expect(result.value.map((part) => part[0])).toEqual([0, 1, 2]);
+		expect(result).toEqual({ ok: true, value: { bytes: 12 } });
+		expect(markers()).toEqual([0, 1, 2]);
 	});
 
 	it('同時接続数を超えて取りにいかない', async () => {
 		const { fetcher, peak } = createFetcher({
 			delays: Object.fromEntries(urls(8).map((url) => [url, 10])),
 		});
+		const { sink } = createSink();
 
-		await downloadSegments({ segments: plain(8), fetcher, maxBytes: 1_000, concurrency: 2 });
+		await downloadSegments({
+			segments: plain(8),
+			fetcher,
+			sink,
+			maxBytes: 1_000,
+			concurrency: 2,
+		});
 
 		expect(peak()).toBeLessThanOrEqual(2);
 	});
 
+	it('順番待ちが溜まったら新しく取りにいかない', async () => {
+		// 先頭が遅いと、後続だけが完了して書き出せないまま溜まる。
+		// 際限なく取りにいくと、逐次書き込みにした意味がなくなる
+		const { fetcher, requested } = createFetcher({
+			delays: { 'https://cdn.example.com/seg0.ts': 60 },
+		});
+		const { sink } = createSink();
+
+		const pending = downloadSegments({
+			segments: plain(50),
+			fetcher,
+			sink,
+			maxBytes: 100_000,
+			concurrency: 2,
+		});
+
+		await new Promise((resolve) => setTimeout(resolve, 20));
+
+		// 走行中の 1 本（seg0）と、順番待ちの 4 本（同時接続数の 2 倍）で頭打ち
+		expect(requested).toHaveLength(5);
+
+		await pending;
+	});
+
 	it('セグメント数が同時接続数より少なくても取得できる', async () => {
 		const { fetcher, requested } = createFetcher();
+		const { sink } = createSink();
 
 		const result = await downloadSegments({
 			segments: plain(2),
 			fetcher,
+			sink,
 			maxBytes: 1_000,
 			concurrency: 6,
 		});
@@ -106,11 +170,13 @@ describe('downloadSegments', () => {
 
 	it('進捗を本数と累計バイト数で伝える', async () => {
 		const { fetcher } = createFetcher();
+		const { sink } = createSink();
 		const progress: { completed: number; bytes: number }[] = [];
 
 		await downloadSegments({
 			segments: plain(3),
 			fetcher,
+			sink,
 			maxBytes: 1_000,
 			concurrency: 1,
 			onProgress: (completed, bytes) => progress.push({ completed, bytes }),
@@ -125,10 +191,12 @@ describe('downloadSegments', () => {
 
 	it('取得に失敗したら何本目かを添えて返す', async () => {
 		const { fetcher } = createFetcher({ fail: new Set(['https://cdn.example.com/seg1.ts']) });
+		const { sink } = createSink();
 
 		const result = await downloadSegments({
 			segments: plain(3),
 			fetcher,
+			sink,
 			maxBytes: 1_000,
 			concurrency: 1,
 		});
@@ -139,13 +207,61 @@ describe('downloadSegments', () => {
 		});
 	});
 
+	it('書き出しに失敗したら何本目かを添えて返す', async () => {
+		// ディスクの空きが尽きた場合。取得は続けず、途中まで書いたものも使わない
+		const { fetcher } = createFetcher();
+		const { sink } = createSink({ failAt: 1 });
+
+		const result = await downloadSegments({
+			segments: plain(5),
+			fetcher,
+			sink,
+			maxBytes: 1_000,
+			concurrency: 1,
+		});
+
+		expect(result).toEqual({ ok: false, error: { type: 'write-failed', index: 1 } });
+	});
+
+	it('書き出している最中に取得が失敗したら続きを書き出さない', async () => {
+		// 書き出しは 1 本ずつ順番に進む。その間に別のワーカーが失敗したら、
+		// 穴の空いたファイルを作らないためにそこで止める
+		const { fetcher } = createFetcher({
+			fail: new Set(['https://cdn.example.com/seg2.ts']),
+			delays: { 'https://cdn.example.com/seg2.ts': 20 },
+		});
+		const { sink, written } = createSink({ delayMs: 40 });
+
+		const result = await downloadSegments({
+			segments: plain(5),
+			fetcher,
+			sink,
+			maxBytes: 1_000,
+			concurrency: 3,
+		});
+
+		expect(result).toEqual({
+			ok: false,
+			error: { type: 'fetch-failed', index: 2, failure: { reason: 'network' } },
+		});
+		// 失敗が確定する前に始めた 1 本ぶんで止まる
+		expect(written).toHaveLength(1);
+	});
+
 	it('失敗したら残りを取りにいかない', async () => {
 		// 失敗が分かった後も取り続けると、無駄な通信で配信側に負荷をかける
 		const { fetcher, requested } = createFetcher({
 			fail: new Set(['https://cdn.example.com/seg0.ts']),
 		});
+		const { sink } = createSink();
 
-		await downloadSegments({ segments: plain(10), fetcher, maxBytes: 1_000, concurrency: 1 });
+		await downloadSegments({
+			segments: plain(10),
+			fetcher,
+			sink,
+			maxBytes: 1_000,
+			concurrency: 1,
+		});
 
 		expect(requested).toHaveLength(1);
 	});
@@ -159,10 +275,12 @@ describe('downloadSegments', () => {
 				'https://cdn.example.com/seg2.ts': 20,
 			},
 		});
+		const { sink } = createSink();
 
 		const result = await downloadSegments({
 			segments: plain(9),
 			fetcher,
+			sink,
 			maxBytes: 1_000,
 			concurrency: 3,
 		});
@@ -173,12 +291,14 @@ describe('downloadSegments', () => {
 	});
 
 	it('合計が上限を超えたら打ち切る', async () => {
-		// Blob 組み立て方式のため、際限なく積むとメモリを食い潰す
+		// 結合に ffmpeg を使う経路は全体がメモリに載る。際限なく積ませない
 		const { fetcher } = createFetcher();
+		const { sink } = createSink();
 
 		const result = await downloadSegments({
 			segments: plain(5),
 			fetcher,
+			sink,
 			maxBytes: 7,
 			concurrency: 1,
 		});
@@ -186,13 +306,26 @@ describe('downloadSegments', () => {
 		expect(result).toEqual({ ok: false, error: { type: 'too-large', limitBytes: 7 } });
 	});
 
+	it('上限を指定しなければ打ち切らない', async () => {
+		// 逐次書き込みできる保存先では、ディスクの空きだけが上限になる
+		const { fetcher } = createFetcher();
+		const { sink, markers } = createSink();
+
+		const result = await downloadSegments({ segments: plain(5), fetcher, sink, concurrency: 1 });
+
+		expect(result).toEqual({ ok: true, value: { bytes: 20 } });
+		expect(markers()).toEqual([0, 1, 2, 3, 4]);
+	});
+
 	it('中止されたら取得を止める', async () => {
 		const { fetcher, requested } = createFetcher();
+		const { sink } = createSink();
 		let cancelled = false;
 
 		const result = await downloadSegments({
 			segments: plain(10),
 			fetcher,
+			sink,
 			maxBytes: 1_000,
 			concurrency: 1,
 			onProgress: () => {
@@ -205,13 +338,15 @@ describe('downloadSegments', () => {
 		expect(requested).toHaveLength(1);
 	});
 
-	it('セグメントが 0 本なら空で返す', async () => {
+	it('セグメントが 0 本なら何も書き出さない', async () => {
 		const { fetcher, requested } = createFetcher();
+		const { sink, written } = createSink();
 
-		const result = await downloadSegments({ segments: [], fetcher, maxBytes: 1_000 });
+		const result = await downloadSegments({ segments: [], fetcher, sink, maxBytes: 1_000 });
 
-		expect(result).toEqual({ ok: true, value: [] });
+		expect(result).toEqual({ ok: true, value: { bytes: 0 } });
 		expect(requested).toHaveLength(0);
+		expect(written).toHaveLength(0);
 	});
 });
 
@@ -220,6 +355,7 @@ describe('バイトレンジ', () => {
 		// 1 つのファイルを複数セグメントで共有する。範囲を落とすと
 		// 同じ内容を繰り返した壊れたファイルになる
 		const { fetcher, requested, ranges } = createFetcher();
+		const { sink } = createSink();
 
 		await downloadSegments({
 			segments: [
@@ -227,6 +363,7 @@ describe('バイトレンジ', () => {
 				{ url: 'https://cdn.example.com/all.ts', byteRange: { length: 120, offset: 100 } },
 			],
 			fetcher,
+			sink,
 			maxBytes: 1_000,
 			concurrency: 1,
 		});
@@ -242,10 +379,12 @@ describe('バイトレンジ', () => {
 		// SegmentBase の DASH は 1 ファイルで全体を成す。セグメント 1 本ぶんの
 		// 上限では大きな動画が必ず失敗する
 		const { fetcher, limits } = createFetcher();
+		const { sink } = createSink();
 
 		await downloadSegments({
 			segments: [{ url: 'https://cdn.example.com/whole.mp4', maxBytes: 2_000 }],
 			fetcher,
+			sink,
 			maxBytes: 10_000,
 		});
 
@@ -254,8 +393,9 @@ describe('バイトレンジ', () => {
 
 	it('範囲が無ければ渡さない', async () => {
 		const { fetcher, ranges } = createFetcher();
+		const { sink } = createSink();
 
-		await downloadSegments({ segments: plain(1), fetcher, maxBytes: 1_000 });
+		await downloadSegments({ segments: plain(1), fetcher, sink, maxBytes: 1_000 });
 
 		expect(ranges).toEqual([undefined]);
 	});
@@ -285,21 +425,22 @@ describe('AES-128 の復号', () => {
 		return urls(count).map((url) => ({ url, decryption: { keyUrl: KEY_URL, iv: iv() } }));
 	}
 
-	it('鍵を取得して復号した結果を並べる', async () => {
+	it('鍵を取得して復号した結果を書き出す', async () => {
 		const { fetcher } = createFetcher();
 		const { decryptor, calls } = createDecryptor();
+		const { sink, markers } = createSink();
 
 		const result = await downloadSegments({
 			segments: encrypted(2),
 			fetcher,
+			sink,
 			decryptor,
 			maxBytes: 1_000,
 			concurrency: 1,
 		});
 
 		expect(result.ok).toBe(true);
-		if (!result.ok) return;
-		expect(result.value.map((part) => part[0])).toEqual([0xff, 0xff]);
+		expect(markers()).toEqual([0xff, 0xff]);
 		expect(calls).toHaveLength(2);
 	});
 
@@ -308,8 +449,15 @@ describe('AES-128 の復号', () => {
 		// メモリを食い潰される
 		const { fetcher, requested, limits } = createFetcher();
 		const { decryptor } = createDecryptor();
+		const { sink } = createSink();
 
-		await downloadSegments({ segments: encrypted(1), fetcher, decryptor, maxBytes: 1_000 });
+		await downloadSegments({
+			segments: encrypted(1),
+			fetcher,
+			sink,
+			decryptor,
+			maxBytes: 1_000,
+		});
 
 		expect(limits[requested.indexOf(KEY_URL)]).toBe(16);
 	});
@@ -318,10 +466,12 @@ describe('AES-128 の復号', () => {
 		// セグメント本数ぶん取りに行くと、配信側から見て不自然な量になる
 		const { fetcher, requested } = createFetcher();
 		const { decryptor } = createDecryptor();
+		const { sink } = createSink();
 
 		await downloadSegments({
 			segments: encrypted(5),
 			fetcher,
+			sink,
 			decryptor,
 			maxBytes: 1_000,
 			concurrency: 3,
@@ -333,10 +483,12 @@ describe('AES-128 の復号', () => {
 	it('鍵を取得できなければ失敗にする', async () => {
 		const { fetcher } = createFetcher({ fail: new Set([KEY_URL]) });
 		const { decryptor } = createDecryptor();
+		const { sink } = createSink();
 
 		const result = await downloadSegments({
 			segments: encrypted(1),
 			fetcher,
+			sink,
 			decryptor,
 			maxBytes: 1_000,
 		});
@@ -351,6 +503,7 @@ describe('AES-128 の復号', () => {
 		// AES-128 の鍵として使えない長さ。復号を試みる前に落とす
 		const { fetcher } = createFetcher();
 		const { decryptor, calls } = createDecryptor();
+		const { sink } = createSink();
 
 		const result = await downloadSegments({
 			segments: [
@@ -360,6 +513,7 @@ describe('AES-128 の復号', () => {
 				},
 			],
 			fetcher,
+			sink,
 			decryptor,
 			maxBytes: 1_000,
 		});
@@ -368,40 +522,36 @@ describe('AES-128 の復号', () => {
 		expect(calls).toHaveLength(0);
 	});
 
-	it('復号に失敗したら暗号文を返さない', async () => {
+	it('復号に失敗したら暗号文を書き出さない', async () => {
 		const { fetcher } = createFetcher();
 		const { decryptor } = createDecryptor({ fail: true });
+		const { sink, written } = createSink();
 
 		const result = await downloadSegments({
 			segments: [{ url: urls(1)[0] as string, decryption: { keyUrl: KEY_URL, iv: iv() } }],
 			fetcher,
+			sink,
 			decryptor,
 			maxBytes: 1_000,
 		});
 
 		expect(result).toEqual({ ok: false, error: { type: 'decrypt-failed', index: 0 } });
+		expect(written).toHaveLength(0);
 	});
 
-	it('復号器が無ければ暗号文を平文として返さない', async () => {
+	it('復号器が無ければ暗号文を平文として書き出さない', async () => {
 		// ここで通してしまうと、再生できないファイルが「保存できた」として残る
 		const { fetcher } = createFetcher();
+		const { sink, written } = createSink();
 
 		const result = await downloadSegments({
 			segments: encrypted(1),
 			fetcher,
+			sink,
 			maxBytes: 1_000,
 		});
 
 		expect(result).toEqual({ ok: false, error: { type: 'decrypt-failed', index: 0 } });
-	});
-});
-
-describe('totalByteLength', () => {
-	it('合計バイト数を返す', () => {
-		expect(totalByteLength([bytes(3, 1), bytes(5, 2)])).toBe(8);
-	});
-
-	it('空なら 0 を返す', () => {
-		expect(totalByteLength([])).toBe(0);
+		expect(written).toHaveLength(0);
 	});
 });

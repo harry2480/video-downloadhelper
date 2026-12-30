@@ -73,6 +73,7 @@ const EXTENSION_BY_TYPE: Record<MediaType, string> = {
 	// （組み立て結果のコンテナを見て background/download-manager.ts が更新する）
 	hls: 'ts',
 	dash: 'mp4',
+	ump: 'mp4',
 	direct: 'mp4',
 	audio: 'm4a',
 	unknown: 'bin',

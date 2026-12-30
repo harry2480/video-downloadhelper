@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ja">
+	<head>
+		<meta charset="UTF-8" />
+		<title>HLS の画質別プレイリストまで読み込むページ</title>
+	</head>
+	<body>
+		<h1>Master と Media Playlist の取得</h1>
+		<p>プレイヤーが Master に続けて画質別のプレイリストを読む動きを再現する。</p>
+		<script>
+			for (const path of ['720p/index.m3u8', 'master.m3u8', '1080p/index.m3u8']) {
+				const request = new XMLHttpRequest();
+				request.open('GET', `hls/${path}`);
+				request.send();
+			}
+		</script>
+	</body>
+</html>

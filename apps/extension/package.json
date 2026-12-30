@@ -4,8 +4,8 @@
 	"type": "module",
 	"version": "0.1.0",
 	"scripts": {
-		"dev": "vite",
-		"build": "node scripts/copy-ffmpeg.mjs && vite build",
+		"dev": "node scripts/build-sabr-hook.mjs && vite",
+		"build": "node scripts/copy-ffmpeg.mjs && node scripts/build-sabr-hook.mjs && vite build",
 		"package": "node scripts/package.mjs",
 		"icons": "node scripts/generate-icons.mjs",
 		"typecheck": "tsc --noEmit",

@@ -27,6 +27,23 @@ const VOLATILE_QUERY_PARAMS = new Set([
 	'timestamp',
 ]);
 
+/** YouTube の同一ストリームに対する範囲・リクエスト単位のパラメータ。 */
+const YOUTUBE_REQUEST_PARAMS = new Set(['range', 'rn', 'rbuf', 'ump', 'fallback_count']);
+
+export function isYouTubeHost(hostname: string): boolean {
+	const normalized = hostname.toLowerCase().replace(/\.$/, '');
+	return (
+		normalized === 'youtube.com' ||
+		normalized.endsWith('.youtube.com') ||
+		normalized === 'youtube-nocookie.com' ||
+		normalized.endsWith('.youtube-nocookie.com') ||
+		normalized === 'youtu.be' ||
+		normalized.endsWith('.youtu.be') ||
+		normalized === 'googlevideo.com' ||
+		normalized.endsWith('.googlevideo.com')
+	);
+}
+
 /**
  * マニフェスト内の相対 URL を絶対 URL へ解決する。
  *
@@ -66,7 +83,9 @@ export function toDedupeKey(url: string): Result<string, UrlError> {
 
 	const kept: [string, string][] = [];
 	for (const [key, value] of parsed.searchParams) {
-		if (VOLATILE_QUERY_PARAMS.has(key.toLowerCase())) continue;
+		const lowerKey = key.toLowerCase();
+		if (VOLATILE_QUERY_PARAMS.has(lowerKey)) continue;
+		if (isYouTubeHost(parsed.hostname) && YOUTUBE_REQUEST_PARAMS.has(lowerKey)) continue;
 		kept.push([key, value]);
 	}
 	kept.sort(([a, aValue], [b, bValue]) => a.localeCompare(b) || aValue.localeCompare(bValue));

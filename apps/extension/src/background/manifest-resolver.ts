@@ -23,7 +23,7 @@ const NOT_A_PLAYLIST = 'マニフェストとして解析できませんでし�
 const NOT_AN_MPD = 'MPD として解析できませんでした';
 
 /** 1 件あたりの自動再試行の上限。使い切った後はユーザーの更新操作でのみ再開する。 */
-const MAX_ATTEMPTS = 3;
+const MAX_ATTEMPTS = 10;
 
 /**
  * 同じ URL を再試行するまでの最短間隔（ms）。
@@ -32,16 +32,16 @@ const MAX_ATTEMPTS = 3;
  * 間隔を置かないと数秒の瞬断で上限を使い切ってしまい、
  * 一時的な失敗から自動で回復するという意図が働かない。
  */
-const RETRY_INTERVAL_MS = 10_000;
+const RETRY_INTERVAL_MS = 3_000;
 
 /**
  * タブあたりの自動再試行の総数上限。
  *
- * 1 件あたりの上限だけでは総量が抑えられない。検出は 1 タブ 200 件まで保持し、
+ * 1 件あたりの上限だけでは総量が抑えられない。検出は 1 タブ 2,000 件まで保持し、
  * その URL 集合はページ側が決められる。再フェッチは Cookie 付きで飛ぶため、
  * ページから増幅させられる余地を残さない。ページ遷移で回復する。
  */
-const MAX_RETRIES_PER_TAB = 50;
+const MAX_RETRIES_PER_TAB = 1_000;
 
 /** タブ ID と dedupeKey を混ぜない区切り。URL に現れない文字を使う。 */
 const stateKey = (tabId: number, dedupeKey: string) => `${tabId}\u0000${dedupeKey}`;

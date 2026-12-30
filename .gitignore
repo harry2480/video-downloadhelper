@@ -23,3 +23,6 @@ settings.local.json
 
 # ffmpeg.wasm のコア（32MB）。pnpm build が node_modules から複製する
 apps/extension/public/ffmpeg/
+
+# ページ内フックの単体ビルド。pnpm build / pnpm dev が src から組み立てる
+apps/extension/public/sabr-hook.js

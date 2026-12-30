@@ -1,10 +1,13 @@
+import { selectVisibleMedia } from '../media/visible-media';
 import { parseOffscreenMessage } from '../shared/messages';
 import { createDetectedMediaRepository } from '../shared/storage/detected-media.repository';
 import { createDownloadTaskRepository } from '../shared/storage/download-task.repository';
+import { createSabrCaptureRepository } from '../shared/storage/sabr-capture.repository';
 import { updateBadge } from './badge';
 import { createDownloader } from './download.adapter';
 import { DownloadManager } from './download-manager';
 import { fireAndForget } from './fire-and-forget';
+import { registerMainWorldHook } from './main-world-hook';
 import { ManifestResolver } from './manifest-resolver';
 import { createMediaFetcher } from './media-fetcher.adapter';
 import { MediaRegistry } from './media-registry';
@@ -33,8 +36,9 @@ const downloadTasks = createDownloadTaskRepository();
 
 // ManifestResolver は registry を必要とし、registry の通知は resolver を呼ぶ。
 // コールバックは両方の生成後にしか実行されないため、クロージャ経由で参照してよい
-const registry = new MediaRegistry(repository, (tabId, media) => {
-	void updateBadge(tabId, media.length);
+const registry = new MediaRegistry(repository, createSabrCaptureRepository(), (tabId, media) => {
+	// 件数はポップアップの一覧と揃える。画質別のプレイリストまで数えない
+	void updateBadge(tabId, selectVisibleMedia(media).length);
 	broadcastToPopups(tabId, media);
 
 	if (media.length === 0) {
@@ -103,6 +107,9 @@ chrome.runtime.onMessage.addListener((raw, sender) => {
 	);
 	return false;
 });
+
+// ページ内フックの登録。UMP の取得に要る雛形をページから受け取るため
+fireAndForget(registerMainWorldHook(), 'ページ内フックの登録');
 
 registerRequestDetector(registry);
 registerTabLifecycle(registry, downloads);

@@ -1,5 +1,5 @@
 import type { DetectedMedia, DownloadTask } from '../../src/shared/types';
-import { type ExtensionContext, launchExtension } from '../e2e/fixtures';
+import { type ExtensionContext, launchExtension, popupUrl } from '../e2e/fixtures';
 import { type StaticServer, startStaticServer } from '../e2e/static-server';
 
 export type Harness = ExtensionContext & { server: StaticServer };
@@ -206,4 +206,35 @@ export async function searchDownloads(harness: Harness): Promise<DownloadItemSum
 			totalBytes: item.totalBytes,
 		}));
 	});
+}
+
+/**
+ * OPFS に残っている組み立て用ファイルの数。
+ *
+ * セグメントはメモリではなく OPFS 上のファイルへ書き出す
+ * （`offscreen/opfs-store.ts`）。**保存が終わったら実体まで消えること**を
+ * 確かめるために数える。オブジェクト URL を revoke するだけでは残り続け、
+ * 保存を繰り返すほどディスクを食い潰す。
+ *
+ * OPFS はオリジン単位。Offscreen Document は Playwright から触れないが、
+ * 同じ拡張機能のページから同じ領域が見える。
+ */
+export async function countAssemblyFiles(harness: Harness): Promise<number> {
+	const page = await harness.context.newPage();
+
+	try {
+		await page.goto(popupUrl(harness.extensionId));
+
+		return await page.evaluate(async () => {
+			const root = await navigator.storage.getDirectory();
+			const directory = await root.getDirectoryHandle('assemblies').catch(() => undefined);
+			if (directory === undefined) return 0;
+
+			const names: string[] = [];
+			for await (const name of directory.keys()) names.push(name);
+			return names.length;
+		});
+	} finally {
+		await page.close();
+	}
 }

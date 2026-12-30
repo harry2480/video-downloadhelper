@@ -12,7 +12,7 @@ import type { AssemblerPort } from '../shared/ports/assembler.port';
  */
 
 const OFFSCREEN_PATH = 'src/offscreen/index.html';
-const JUSTIFICATION = 'HLS / DASH のセグメントを結合して保存用の Blob を作るため';
+const JUSTIFICATION = 'HLS / DASH / UMP のセグメントを結合して保存用の Blob を作るため';
 
 /**
  * 生成直後は受け手のスクリプトがまだ動いていないことがある。
@@ -85,10 +85,21 @@ export function createOffscreenHost(): AssemblerPort {
 				kind: 'assemble',
 				taskId: job.taskId,
 				manifestUrl: job.manifestUrl,
+				...(job.audioManifestUrl !== undefined && { audioManifestUrl: job.audioManifestUrl }),
 				format: job.format,
 				...(job.representationId !== undefined && { representationId: job.representationId }),
 				maxBytes: job.maxBytes,
 				allowPrivateHosts: job.allowPrivateHosts,
+			});
+		},
+
+		async startUmp(job) {
+			await ensureDocument();
+			await send({
+				kind: 'assemble-ump',
+				taskId: job.taskId,
+				capture: job.capture,
+				maxBytes: job.maxBytes,
 			});
 		},
 

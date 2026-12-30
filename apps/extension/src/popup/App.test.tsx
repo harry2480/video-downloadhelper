@@ -94,6 +94,51 @@ describe('状態表示', () => {
 });
 
 describe('メディア一覧', () => {
+	it('画質別のプレイリストは隠し、保存中のものだけ残す', async () => {
+		const port = renderApp();
+		const url = (name: string) => `https://cdn.example.com/${name}.m3u8`;
+		const hls = (name: string, overrides: Partial<DetectedMedia> = {}) =>
+			media({ type: 'hls', sourceUrl: url(name), dedupeKey: url(name), title: name, ...overrides });
+		const child = hls('720', { manifestResolved: true });
+
+		port.emit({
+			kind: 'media-list',
+			media: [
+				hls('master', {
+					manifestResolved: true,
+					variants: [
+						{ id: 'v0', url: url('720') },
+						{ id: 'v1', url: url('480') },
+					],
+				}),
+				child,
+				hls('480'),
+			],
+			blocked: false,
+		});
+
+		expect(await screen.findByText('1 件')).toBeInTheDocument();
+		expect(screen.getAllByRole('listitem')).toHaveLength(1);
+
+		port.emit({
+			kind: 'download-updated',
+			tasks: [
+				{
+					id: 'task-1',
+					tabId: 1,
+					mediaId: child.id,
+					filename: 'v.ts',
+					status: 'processing',
+					progress: 10,
+					startedAt: 1_000,
+				},
+			],
+		});
+
+		expect(await screen.findByText('2 件')).toBeInTheDocument();
+		expect(screen.getByRole('button', { name: '中止' })).toBeInTheDocument();
+	});
+
 	it('検出したメディアを一覧表示する', async () => {
 		const port = renderApp();
 		port.emit({

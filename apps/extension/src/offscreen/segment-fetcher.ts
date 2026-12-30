@@ -1,6 +1,10 @@
-import type { FetchByteRange, SegmentFetcherPort } from '../shared/ports/segment-fetcher.port';
+import type {
+	FetchByteRange,
+	SegmentFetcherPort,
+	SegmentFetchFailure,
+} from '../shared/ports/segment-fetcher.port';
 import { discardBody, readBytesWithinLimit, readTextWithinLimit } from '../shared/stream';
-import { err, isHttpUrl, isPrivateHostUrl, ok } from '../shared/utils';
+import { err, isHttpUrl, isPrivateHostUrl, ok, type Result } from '../shared/utils';
 
 /**
  * セグメント取得の実装。
@@ -16,18 +20,49 @@ import { err, isHttpUrl, isPrivateHostUrl, ok } from '../shared/utils';
  * 連れて行かれる。最終 URL が方針から外れていれば結果を捨てる。
  */
 
-/** 1 セグメントの上限。TS セグメントは通常 10 秒で数 MB に収まる。 */
-const MAX_SEGMENT_BYTES = 64 * 1024 * 1024;
+/**
+ * 1 セグメントの上限。
+ *
+ * **1 本ぶんはメモリに載る。** 逐次書き込みにしても、復号と検証のために
+ * セグメント単位では一度メモリへ置く必要があるため、ここは残る。
+ * TS セグメントは通常 10 秒で数 MB。1GB あれば取りこぼさない。
+ * 1 本で全体を成す DASH の SegmentBase は `PlannedSegment.maxBytes` で
+ * 個別に緩める（`processor/download-plan.ts`）。
+ */
+const MAX_SEGMENT_BYTES = 1024 * 1024 * 1024;
 
 /** マニフェストとして妥当な上限。Background 側の再フェッチと揃える。 */
-const MAX_MANIFEST_BYTES = 5 * 1024 * 1024;
+const MAX_MANIFEST_BYTES = 64 * 1024 * 1024;
 
-/** 応答が返らないまま待ち続けないための上限。 */
-const TIMEOUT_MS = 30_000;
+/**
+ * UMP の 1 応答の上限。
+ *
+ * 1 回で返るのは数秒〜数十秒ぶんのメディアで、実測では数 MB。
+ * **1 応答はメモリに載る**ため、桁違いの応答を読み込まないための歯止め。
+ */
+const MAX_UMP_RESPONSE_BYTES = 128 * 1024 * 1024;
 
-type OffscreenFetcher = SegmentFetcherPort & {
+/**
+ * 応答が返らないまま待ち続けないための上限。
+ *
+ * **本文を読み終えるまでが対象。** 1 本で数 GB になる SegmentBase を
+ * 細い回線で取ると分単位で掛かる。短く切ると、動く構成を失敗にしてしまう。
+ */
+const TIMEOUT_MS = 30 * 60_000;
+
+export type OffscreenFetcher = SegmentFetcherPort & {
 	/** マニフェストの取得。Media Playlist を読むために使う */
 	fetchText: (url: string) => Promise<{ ok: true; text: string } | { ok: false }>;
+	/**
+	 * UMP（SABR）の取得。
+	 *
+	 * 続きを求めるための申告を本文に載せるため、GET ではなく POST になる
+	 * （`processor/ump-download.ts`）。応答は 1 回ぶんのメディアデータ。
+	 */
+	postBytes: (
+		url: string,
+		body: Uint8Array<ArrayBuffer>,
+	) => Promise<Result<Uint8Array<ArrayBuffer>, SegmentFetchFailure>>;
 };
 
 type FetcherOptions = {
@@ -146,6 +181,44 @@ export function createSegmentFetcher(options: FetcherOptions = {}): OffscreenFet
 				return ok(read.bytes);
 			} catch {
 				// タイムアウト・DNS・CORS 等
+				return err({ reason: 'network' });
+			}
+		},
+
+		async postBytes(url, body) {
+			if (!isAllowed(url)) return err({ reason: 'network' });
+
+			try {
+				const response = await fetchImpl(url, {
+					method: 'POST',
+					body,
+					credentials: 'include',
+					redirect: 'follow',
+					signal: AbortSignal.timeout(TIMEOUT_MS),
+				});
+
+				// リダイレクトで方針の外へ出ていたら、本文を読まずに捨てる
+				if (response.url !== '' && !isAllowed(response.url)) {
+					await discardBody(response.body);
+					return err({ reason: 'network' });
+				}
+
+				if (!response.ok) {
+					await discardBody(response.body);
+					return err({ reason: 'http-error', status: response.status });
+				}
+
+				const declared = Number(response.headers.get('content-length'));
+				if (Number.isFinite(declared) && declared > MAX_UMP_RESPONSE_BYTES) {
+					await discardBody(response.body);
+					return err({ reason: 'too-large' });
+				}
+
+				const read = await readBytesWithinLimit(response.body, MAX_UMP_RESPONSE_BYTES);
+				if (!read.ok) return err({ reason: 'too-large' });
+
+				return ok(read.bytes);
+			} catch {
 				return err({ reason: 'network' });
 			}
 		},

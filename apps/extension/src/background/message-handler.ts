@@ -1,5 +1,6 @@
 import { isBlockedUrl } from '../media/blocklist';
 import type { DetectionInput } from '../media/detected-media.model';
+import { isSabrEndpointUrl } from '../media/ump/endpoint';
 import { parseContentMessage } from '../shared/messages';
 import type { MediaElementCandidate } from '../shared/types';
 import { fireAndForget } from './fire-and-forget';
@@ -37,6 +38,23 @@ export function registerMessageHandler(registry: MediaRegistry): void {
 
 		// 世代はメッセージを受け取った時点で確定させる
 		const generation = registry.currentGeneration(tabId);
+
+		if (parsed.kind === 'sabr-request-captured') {
+			// **宛先をここで絞る。** 雛形はページと同じ世界で動くフックが拾った値で、
+			// ページ側から差し替えられる。配信元以外へは投げない（要件定義 12 章）
+			if (!isSabrEndpointUrl(parsed.url)) return false;
+
+			fireAndForget(
+				registry.attachSabrCapture(
+					tabId,
+					{ url: parsed.url, body: parsed.body, capturedAt: Date.now() },
+					generation,
+				),
+				'配信リクエストの取り込み',
+			);
+			return false;
+		}
+
 		const pageTitle = sender.tab?.title;
 		const detectedAt = Date.now();
 

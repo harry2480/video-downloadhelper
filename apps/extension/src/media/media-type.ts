@@ -12,6 +12,7 @@ import { getPathExtension } from './url';
  */
 
 const MIME_TO_TYPE: Record<string, MediaType> = {
+	'application/vnd.yt-ump': 'ump',
 	// HLS
 	'application/vnd.apple.mpegurl': 'hls',
 	'application/x-mpegurl': 'hls',

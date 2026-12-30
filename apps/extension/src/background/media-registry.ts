@@ -1,12 +1,14 @@
 import {
 	applyManifestAnalysis,
 	applyManifestFailure,
+	applySabrCaptureReady,
 	createDetectedMedia,
 	type DetectionInput,
 	upsertDetectedMedia,
 } from '../media/detected-media.model';
 import type { DetectedMediaRepository } from '../shared/storage/detected-media.repository';
-import type { DetectedMedia } from '../shared/types';
+import type { SabrCaptureRepository } from '../shared/storage/sabr-capture.repository';
+import type { DetectedMedia, SabrCapture } from '../shared/types';
 
 /**
  * タブ単位の検出結果を集約する。
@@ -22,8 +24,10 @@ import type { DetectedMedia } from '../shared/types';
  * DOM 検出は検出内容がページ側の操作で決まるため、上限がないと
  * 際限なく増える。1 件追加ごとに配列全体の読み書きが走るため、
  * 増えるほど遅くなり storage の容量も圧迫する（要件定義 2.7）。
+ * chrome.storage.session は 10MB。1 件あたり数百バイトなので、
+ * 2,000 件でも容量には余裕がある。
  */
-const MAX_MEDIA_PER_TAB = 200;
+const MAX_MEDIA_PER_TAB = 2_000;
 
 export class MediaRegistry {
 	/**
@@ -49,6 +53,8 @@ export class MediaRegistry {
 
 	constructor(
 		private readonly repository: DetectedMediaRepository,
+		/** UMP の取得に要る雛形。タブ単位で 1 つだけ持つ */
+		private readonly captures: SabrCaptureRepository,
 		private readonly onTabChanged: (tabId: number, media: DetectedMedia[]) => void,
 	) {}
 
@@ -85,7 +91,14 @@ export class MediaRegistry {
 			const isNew = !current.some((media) => media.dedupeKey === created.value.dedupeKey);
 			if (isNew && current.length >= MAX_MEDIA_PER_TAB) return;
 
-			const next = upsertDetectedMedia(current, created.value);
+			// 雛形の方が先に届いていることがある（リクエストは応答より前）。
+			// 後から検出された UMP にも、その時点の雛形の有無を反映する
+			const incoming =
+				created.value.type === 'ump' && (await this.captures.findByTab(input.tabId)) !== undefined
+					? applySabrCaptureReady(created.value)
+					: created.value;
+
+			const next = upsertDetectedMedia(current, incoming);
 
 			await this.repository.saveForTab(input.tabId, next);
 			this.onTabChanged(input.tabId, next);
@@ -157,6 +170,36 @@ export class MediaRegistry {
 	}
 
 	/**
+	 * 配信リクエストの雛形を取り込む（UMP / SABR）。
+	 *
+	 * 雛形が揃うと、それまで「未対応」と表示していた UMP の保存操作が出せる。
+	 * **雛形は宛先を検証してから渡すこと**（`media/ump/endpoint.ts`）。
+	 */
+	async attachSabrCapture(tabId: number, capture: SabrCapture, generation: number): Promise<void> {
+		if (generation !== this.currentGeneration(tabId)) return;
+
+		await this.enqueue(tabId, async () => {
+			if (generation !== this.currentGeneration(tabId)) return;
+
+			await this.captures.saveForTab(tabId, capture);
+
+			const current = await this.repository.findByTab(tabId);
+			const next = current.map(applySabrCaptureReady);
+
+			// 表示が変わるのは UMP を検出済みの場合だけ。無ければ保存も通知もしない
+			if (!current.some((media) => media.type === 'ump')) return;
+
+			await this.repository.saveForTab(tabId, next);
+			this.onTabChanged(tabId, next);
+		});
+	}
+
+	/** 保存を始めるときに使う雛形を引く。 */
+	async findSabrCapture(tabId: number): Promise<SabrCapture | undefined> {
+		return this.enqueue(tabId, () => this.captures.findByTab(tabId));
+	}
+
+	/**
 	 * ページ遷移・タブ破棄時に呼ぶ。
 	 *
 	 * 世代の更新はキューに入れず、呼ばれた時点で同期的に行う。
@@ -167,6 +210,8 @@ export class MediaRegistry {
 
 		await this.enqueue(tabId, async () => {
 			await this.repository.clearTab(tabId);
+			// 雛形はページの再生セッションに紐づく。遷移したら使えない
+			await this.captures.clearTab(tabId);
 			this.onTabChanged(tabId, []);
 		});
 	}

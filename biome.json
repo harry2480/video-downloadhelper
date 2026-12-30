@@ -79,7 +79,8 @@
 			"!**/test-results",
 			"!**/.claude",
 			"!**/test/fixtures",
-			"!**/public/ffmpeg"
+			"!**/public/ffmpeg",
+			"!**/public/sabr-hook.js"
 		]
 	}
 }

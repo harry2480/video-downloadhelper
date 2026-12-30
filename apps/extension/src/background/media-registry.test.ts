@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { DetectionInput } from '../media/detected-media.model';
 import type { DetectedMediaRepository } from '../shared/storage/detected-media.repository';
-import type { DetectedMedia } from '../shared/types';
+import type { SabrCaptureRepository } from '../shared/storage/sabr-capture.repository';
+import type { DetectedMedia, SabrCapture } from '../shared/types';
 import { MediaRegistry } from './media-registry';
 
 /**
@@ -46,13 +47,31 @@ function input(sourceUrl: string, overrides: Partial<DetectionInput> = {}): Dete
 	};
 }
 
+/** UMP の雛形の置き場。chrome.storage を使わずに同じ振る舞いをさせる。 */
+function fakeCaptureRepository(): SabrCaptureRepository & { captures: Map<number, SabrCapture> } {
+	const captures = new Map<number, SabrCapture>();
+	return {
+		captures,
+		async findByTab(tabId) {
+			return captures.get(tabId);
+		},
+		async saveForTab(tabId, capture) {
+			captures.set(tabId, capture);
+		},
+		async clearTab(tabId) {
+			captures.delete(tabId);
+		},
+	};
+}
+
 function createRegistry(options: { findDelayMs?: number } = {}) {
 	const { repository, store } = fakeRepository(options);
+	const captureRepository = fakeCaptureRepository();
 	const changes: { tabId: number; count: number }[] = [];
-	const registry = new MediaRegistry(repository, (tabId, media) => {
+	const registry = new MediaRegistry(repository, captureRepository, (tabId, media) => {
 		changes.push({ tabId, count: media.length });
 	});
-	return { registry, store, changes };
+	return { registry, store, changes, captures: captureRepository.captures };
 }
 
 describe('register', () => {
@@ -100,26 +119,26 @@ describe('タブあたりの上限', () => {
 		// DOM 検出は内容がページ側の操作で決まるため、上限がないと際限なく増える
 		const { registry, store } = createRegistry();
 
-		await registerMany(registry, 210);
+		await registerMany(registry, 2_010);
 
-		expect(store.get(TAB_ID)).toHaveLength(200);
+		expect(store.get(TAB_ID)).toHaveLength(2_000);
 	});
 
 	it('上限に達していても既存項目の統合は通す', async () => {
 		const { registry, store } = createRegistry();
 
-		await registerMany(registry, 200);
+		await registerMany(registry, 2_000);
 		// 既に登録済みの URL を、より情報の多い検出方式で送り直す
 		await registry.register(input('https://cdn.example.com/0.mp4', { detectedBy: 'manifest' }), 0);
 
-		expect(store.get(TAB_ID)).toHaveLength(200);
+		expect(store.get(TAB_ID)).toHaveLength(2_000);
 		expect(store.get(TAB_ID)?.[0]?.detectedBy).toBe('manifest');
 	});
 
 	it('クリア後は再び取り込める', async () => {
 		const { registry, store } = createRegistry();
 
-		await registerMany(registry, 200);
+		await registerMany(registry, 2_000);
 		await registry.clearTab(TAB_ID);
 		await registry.register(
 			input('https://cdn.example.com/after.mp4'),
@@ -219,5 +238,66 @@ describe('通知', () => {
 		await registry.register(input('https://cdn.example.com/old.mp4'), 0);
 
 		expect(changes).toEqual([]);
+	});
+});
+
+describe('attachSabrCapture', () => {
+	const UMP_URL = 'https://rr1---sn-x.googlevideo.com/videoplayback?sabr=1';
+	const CAPTURE = { url: UMP_URL, body: 'AAAA', capturedAt: 1_000 };
+
+	async function registerUmp(registry: MediaRegistry) {
+		await registry.register(
+			input(UMP_URL, { contentType: 'application/vnd.yt-ump' }),
+			registry.currentGeneration(TAB_ID),
+		);
+	}
+
+	it('雛形が届くと UMP の未対応表示を外す', async () => {
+		const { registry, store } = createRegistry();
+		await registerUmp(registry);
+		expect(store.get(TAB_ID)?.[0]?.unsupportedReason).toBeDefined();
+
+		await registry.attachSabrCapture(TAB_ID, CAPTURE, registry.currentGeneration(TAB_ID));
+
+		expect(store.get(TAB_ID)?.[0]?.unsupportedReason).toBeUndefined();
+	});
+
+	it('雛形が先に届いていれば、後から検出した UMP にも反映する', async () => {
+		// リクエストは応答より先。順序はどちらもあり得る
+		const { registry, store } = createRegistry();
+		await registry.attachSabrCapture(TAB_ID, CAPTURE, registry.currentGeneration(TAB_ID));
+
+		await registerUmp(registry);
+
+		expect(store.get(TAB_ID)?.[0]?.unsupportedReason).toBeUndefined();
+	});
+
+	it('UMP を検出していなければ通知しない', async () => {
+		const { registry, changes } = createRegistry();
+
+		await registry.attachSabrCapture(TAB_ID, CAPTURE, registry.currentGeneration(TAB_ID));
+
+		expect(changes).toEqual([]);
+		expect(await registry.findSabrCapture(TAB_ID)).toEqual(CAPTURE);
+	});
+
+	it('遷移後の世代では取り込まない', async () => {
+		const { registry } = createRegistry();
+		const stale = registry.currentGeneration(TAB_ID);
+		await registry.clearTab(TAB_ID);
+
+		await registry.attachSabrCapture(TAB_ID, CAPTURE, stale);
+
+		expect(await registry.findSabrCapture(TAB_ID)).toBeUndefined();
+	});
+
+	it('ページ遷移で雛形も捨てる', async () => {
+		// 雛形は再生セッションに紐づく。持ち越すと期限切れの要求を投げ続ける
+		const { registry } = createRegistry();
+		await registry.attachSabrCapture(TAB_ID, CAPTURE, registry.currentGeneration(TAB_ID));
+
+		await registry.clearTab(TAB_ID);
+
+		expect(await registry.findSabrCapture(TAB_ID)).toBeUndefined();
 	});
 });

@@ -1,9 +1,11 @@
+import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { popupUrl } from '../e2e/fixtures';
 import { FIXTURES_DIR } from '../e2e/static-server';
 import {
+	countAssemblyFiles,
 	type Harness,
 	readStoredMedia,
 	readStoredTasks,
@@ -110,6 +112,26 @@ async function downloadFrom(pageName: string): Promise<{
 const fixture = (relative: string) => readFile(path.join(FIXTURES_DIR, relative));
 
 describe('HLS の保存', () => {
+	it('分離音声を送信経路ごと通して、映像と音声のある MP4 を保存する', async () => {
+		const saved = await downloadFrom('media-hls-av.html');
+		try {
+			const probe = JSON.parse(
+				execFileSync(
+					'ffprobe',
+					['-v', 'error', '-show_streams', '-show_format', '-of', 'json', saved.filename],
+					{ encoding: 'utf8' },
+				),
+			);
+			expect(probe.format.format_name).toContain('mp4');
+			expect(
+				probe.streams.map((stream: { codec_type: string }) => stream.codec_type).sort(),
+			).toEqual(['audio', 'video']);
+			const tasks = await readStoredTasks(harness);
+			expect(tasks?.find((task) => task.tabId === saved.tabId)?.filename).toMatch(/\.mp4$/);
+		} finally {
+			await saved.close();
+		}
+	}, 90_000);
 	it('セグメントを連結した 1 本のファイルが生成される', async () => {
 		const saved = await downloadFrom('media-hls.html');
 
@@ -124,6 +146,16 @@ describe('HLS の保存', () => {
 		} finally {
 			await saved.close();
 		}
+	}, 90_000);
+
+	it('保存が終わったら組み立て用のファイルを残さない', async () => {
+		// 取得したセグメントは OPFS 上のファイルへ書き出す。保存後に実体を
+		// 消し損ねると、保存のたびにファイル 1 本ぶんのディスクが埋まっていく
+		const saved = await downloadFrom('media-hls.html');
+		await saved.close();
+
+		// 解放はブラウザが完了を通知した後に走る。反映を待つ
+		await expect.poll(() => countAssemblyFiles(harness), { timeout: 20_000 }).toBe(0);
 	}, 90_000);
 
 	it('fMP4 は初期化セグメントを先頭に置いて mp4 として保存する', async () => {

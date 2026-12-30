@@ -8,7 +8,7 @@ import { createMediaFetcher } from './media-fetcher.adapter';
  * Content-Length のない応答での挙動を重点的に確認する。
  */
 
-const MAX_BYTES = 5 * 1024 * 1024;
+const MAX_BYTES = 64 * 1024 * 1024;
 
 /** cancel されたことを観測できる Response を作る。 */
 function cancellableResponse(options: {
@@ -190,9 +190,10 @@ describe('fetchText', () => {
 			let enqueued = 0;
 			let cancelled = false;
 
-			// 上限の 4 倍まで流せるようにしておく。打ち切っていなければ
+			// 上限の 2 倍以上まで流せるようにしておく。打ち切っていなければ
 			// 全部読み込んでしまい cancel されない
 			const maxChunks = 20;
+			const chunkBytes = 16 * 1024 * 1024;
 			const stream = new ReadableStream<Uint8Array>({
 				pull(controller) {
 					if (enqueued >= maxChunks) {
@@ -200,7 +201,7 @@ describe('fetchText', () => {
 						return;
 					}
 					enqueued += 1;
-					controller.enqueue(new Uint8Array(1024 * 1024).fill(0x41));
+					controller.enqueue(new Uint8Array(chunkBytes).fill(0x41));
 				},
 				cancel() {
 					cancelled = true;
@@ -215,8 +216,8 @@ describe('fetchText', () => {
 				reason: 'too-large',
 			});
 			expect(cancelled).toBe(true);
-			// 無限に生成されるストリームでも 6MB 程度で止まる
-			expect(enqueued).toBeLessThan(10);
+			// 無限に生成されるストリームでも 96MB 程度で止まる
+			expect(enqueued).toBeLessThan(8);
 		});
 
 		it('上限ちょうどは通す', async () => {

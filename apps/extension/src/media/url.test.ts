@@ -95,6 +95,26 @@ describe('toDedupeKey', () => {
 		expect(first).toBe(second);
 	});
 
+	it('YouTube の範囲リクエストを同一ストリームとして扱う', () => {
+		const base = 'https://r1---sn-abc.googlevideo.com/videoplayback?itag=140&clen=123456';
+		const first = unwrap(toDedupeKey(`${base}&range=0-999&rn=1`));
+		const second = unwrap(toDedupeKey(`${base}&range=1000-1999&rn=2`));
+		expect(first).toBe(second);
+	});
+
+	it('YouTube ホストの範囲リクエストも同一ストリームとして扱う', () => {
+		const base = 'https://www.youtube.com/videoplayback?itag=140&clen=123456';
+		const first = unwrap(toDedupeKey(`${base}&range=0-999&rn=1`));
+		const second = unwrap(toDedupeKey(`${base}&range=1000-1999&rn=2`));
+		expect(first).toBe(second);
+	});
+
+	it('YouTube 以外の range は別 URL として扱う', () => {
+		const first = unwrap(toDedupeKey('https://cdn.example.com/video.mp4?range=0-999'));
+		const second = unwrap(toDedupeKey('https://cdn.example.com/video.mp4?range=1000-1999'));
+		expect(first).not.toBe(second);
+	});
+
 	it('同名パラメータは値でも安定した順序に並べる', () => {
 		const a = unwrap(toDedupeKey('https://a.example.com/v.m3u8?x=2&x=1'));
 		const b = unwrap(toDedupeKey('https://a.example.com/v.m3u8?x=1&x=2'));

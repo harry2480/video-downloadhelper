@@ -103,6 +103,18 @@ describe('downloadRejectionReason', () => {
 	});
 });
 
+describe('UMP（YouTube の配信）', () => {
+	it('取得の雛形が揃うまでは保存操作を出さない', () => {
+		const pending = media({ type: 'ump', unsupportedReason: '本編の配信を検出しました' });
+		expect(isDownloadable(pending)).toBe(false);
+		expect(downloadRejectionReason(pending)).toContain('本編の配信');
+	});
+
+	it('雛形が揃えば保存できる', () => {
+		expect(isDownloadable(media({ type: 'ump' }))).toBe(true);
+	});
+});
+
 describe('isPendingSupport', () => {
 	it('未対応の形式だけを準備中として扱う', () => {
 		expect(isPendingSupport(media({ type: 'unknown' }))).toBe(true);

@@ -28,28 +28,36 @@ import type { MediaRegistry } from './media-registry';
  */
 
 /** 保持するタスク数の上限。超えたら終了済みの古いものから捨てる。 */
-const MAX_TASKS = 100;
+const MAX_TASKS = 1_000;
 
 /**
  * 開始したまま動かないタスクを諦めるまでの時間（ms）。
  *
  * ブラウザへ依頼する前に Service Worker が停止すると、`browserDownloadId` を
  * 持たないタスクが残る。問い合わせ対象にならないため放置すると 0% で固まる。
+ * 組み立て（Offscreen）は開始まで数十秒掛かることがあるため、短く切らない。
  */
-const STALE_QUEUED_MS = 60_000;
+const STALE_QUEUED_MS = 5 * 60_000;
 
 /**
  * 1 ファイルあたりの上限（要件定義 2.6）。
  *
- * HLS は取得したセグメントを Blob へ組み立ててから保存するため、
- * 全体がメモリに載る。逐次書き込み（File System Access API）は将来の拡張。
+ * 組み立ては OPFS 上のファイルへ逐次書き込むため（`offscreen/opfs-store.ts`）、
+ * メモリではなくディスクの空きが実際の限界になる。**ここは目安ではなく、
+ * 壊れたマニフェストで際限なく取り続けないための桁の歯止め。**
+ *
+ * 映像と音声を結合する経路だけは ffmpeg.wasm の 32bit という別の制約が
+ * 掛かる。その判断は MPD を読んだ後でないと付かないため、Offscreen 側が
+ * 自分で絞る（`offscreen/offscreen.ts` の MAX_MUX_BYTES）。
  */
-const MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024;
+const MAX_TOTAL_BYTES = 64 * 1024 * 1024 * 1024;
 
 const MEDIA_GONE = 'メディアが見つかりませんでした（ページを再読み込みしてください）';
 const VARIANT_GONE = '選択した画質が見つかりませんでした（選び直してください）';
-const TOO_LARGE = '推定サイズが上限（2GB）を超えるため保存できません';
+const TOO_LARGE = '推定サイズが上限を超えるため保存できません';
 const ASSEMBLY_FAILED = 'セグメントの取得を開始できませんでした';
+const CAPTURE_GONE =
+	'配信の取得情報が見つかりませんでした（ページを再読み込みして再生してからお試しください）';
 const LOST = 'ダウンロードの状況を取得できなくなりました';
 const START_FAILED = 'ダウンロードを開始できませんでした';
 const INVALID_FILENAME = 'ファイル名が受け付けられませんでした';
@@ -369,6 +377,13 @@ export class DownloadManager {
 		variant: MediaVariant | undefined,
 		url: string,
 	): Promise<void> {
+		// UMP はマニフェストを持たない。ページのプレイヤーが送った雛形を
+		// 使って取得するため、依頼の組み立てが別になる
+		if (media.type === 'ump') {
+			await this.beginUmpTask(task);
+			return;
+		}
+
 		// 直接保存できるものはブラウザへ渡す。セグメントを集める必要があるのは
 		// HLS と DASH だけ
 		if (media.type !== 'hls' && media.type !== 'dash') {
@@ -394,6 +409,10 @@ export class DownloadManager {
 				// 初期化セグメントを指すため、マニフェストとしては使えない
 				manifestUrl: media.type === 'dash' ? media.sourceUrl : url,
 				format: media.type,
+				...(media.type === 'hls' &&
+					variant?.audioUrl !== undefined && {
+						audioManifestUrl: variant.audioUrl,
+					}),
 				...(media.type === 'dash' &&
 					variant?.sourceId !== undefined && { representationId: variant.sourceId }),
 				maxBytes: MAX_TOTAL_BYTES,
@@ -401,6 +420,29 @@ export class DownloadManager {
 				// LAN やループバックを叩かせないため
 				allowPrivateHosts: isPrivateHostUrl(media.sourceUrl),
 			});
+		} catch {
+			await this.failTask(task.id, ASSEMBLY_FAILED);
+		}
+	}
+
+	/**
+	 * UMP の取得を Offscreen へ依頼する。
+	 *
+	 * **雛形が無ければ始めない。** 無いまま始めると、続きを求める術がなく
+	 * 途中までのファイルが出来る。ページを再読み込みして再生し直せば
+	 * 雛形は取り直せるため、その旨を理由として出す。
+	 */
+	private async beginUmpTask(task: DownloadTask): Promise<void> {
+		const capture = await this.registry.findSabrCapture(task.tabId);
+		if (capture === undefined) {
+			await this.failTask(task.id, CAPTURE_GONE);
+			return;
+		}
+
+		await this.mark(task.id, (current) => ({ ...current, status: 'processing' }));
+
+		try {
+			await this.assembler.startUmp({ taskId: task.id, capture, maxBytes: MAX_TOTAL_BYTES });
 		} catch {
 			await this.failTask(task.id, ASSEMBLY_FAILED);
 		}

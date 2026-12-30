@@ -1,4 +1,10 @@
-import type { DetectedMedia, DownloadRequest, DownloadTask, MediaElementCandidate } from './types';
+import type {
+	DetectedMedia,
+	DownloadRequest,
+	DownloadTask,
+	MediaElementCandidate,
+	SabrCapture,
+} from './types';
 import { isHttpUrl } from './utils';
 
 /**
@@ -11,10 +17,23 @@ import { isHttpUrl } from './utils';
  * プロセスで動くため、その内容を信用してはならない（要件定義 12 章）。
  */
 
-export type ContentToBackground = {
-	kind: 'media-elements-detected';
-	candidates: MediaElementCandidate[];
-};
+export type ContentToBackground =
+	| {
+			kind: 'media-elements-detected';
+			candidates: MediaElementCandidate[];
+	  }
+	/**
+	 * ページのプレイヤーが送った配信リクエストの雛形（UMP / SABR）。
+	 *
+	 * ページと同じ世界で動くフックが拾った値であり、**中身はページが
+	 * 差し替えられる**。宛先の検証は Background 側で行う。
+	 */
+	| {
+			kind: 'sabr-request-captured';
+			url: string;
+			/** リクエスト本文（base64） */
+			body: string;
+	  };
 
 /** Background から Content Script への指示。 */
 export type BackgroundToContent = {
@@ -57,6 +76,8 @@ export type BackgroundToOffscreen =
 			taskId: string;
 			/** HLS の Media Playlist、または DASH の MPD の絶対 URL */
 			manifestUrl: string;
+			/** HLS の分離音声 Media Playlist の絶対 URL */
+			audioManifestUrl?: string;
 			format: 'hls' | 'dash';
 			/** DASH で保存する Representation の id */
 			representationId?: string;
@@ -67,6 +88,19 @@ export type BackgroundToOffscreen =
 			 * 検出元のメディア URL 自体がプライベートな場合にのみ真になる
 			 */
 			allowPrivateHosts: boolean;
+	  }
+	/**
+	 * UMP（SABR）の取得。
+	 *
+	 * マニフェストが無く、取得の続きは雛形の本文で求める形になるため
+	 * 依頼の形が違う（`processor/ump-download.ts`）。
+	 */
+	| {
+			kind: 'assemble-ump';
+			taskId: string;
+			capture: SabrCapture;
+			/** 合計サイズの上限（バイト） */
+			maxBytes: number;
 	  }
 	| { kind: 'cancel-assembly'; taskId: string }
 	| { kind: 'release-object-url'; objectUrl: string };
@@ -97,13 +131,21 @@ export type OffscreenToBackground =
 export const POPUP_PORT_NAME = 'popup';
 
 /** 1 メッセージで受け付ける有効な候補数の上限。異常なページからの大量送信を防ぐ。 */
-const MAX_CANDIDATES = 50;
+const MAX_CANDIDATES = 500;
 /** 検証のために走査する要素数の上限。巨大な配列を渡された場合の負荷を抑える。 */
-const MAX_SCANNED_CANDIDATES = 500;
+const MAX_SCANNED_CANDIDATES = 5_000;
 const MAX_URL_LENGTH = 4_096;
 /** ID 類の長さ上限。dedupeKey を含む mediaId は URL 相当の長さになる。 */
 const MAX_ID_LENGTH = 4_096;
 const MAX_TITLE_LENGTH = 200;
+/**
+ * SABR の雛形として受け付ける URL の長さ上限。
+ *
+ * 署名や再生セッションが載るため通常のメディア URL より長い。
+ */
+const MAX_SABR_URL_LENGTH = 8_192;
+/** 雛形の本文（base64）の長さ上限。実測では数 KB で、桁を弾くための値。 */
+const MAX_SABR_BODY_LENGTH = 256 * 1024;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -143,11 +185,18 @@ function parseCandidate(value: unknown): MediaElementCandidate | undefined {
  * Content Script から届いたメッセージを検証する。
  *
  * 形が合わないものは `undefined` を返して破棄する。
- * 一部の候補だけが不正な場合は、その候補のみ落として残りを通す。
  */
 export function parseContentMessage(raw: unknown): ContentToBackground | undefined {
 	if (!isRecord(raw)) return undefined;
-	if (raw.kind !== 'media-elements-detected') return undefined;
+	if (raw.kind === 'media-elements-detected') return parseElementsMessage(raw);
+	if (raw.kind === 'sabr-request-captured') return parseSabrCaptureMessage(raw);
+	return undefined;
+}
+
+/**
+ * 一部の候補だけが不正な場合は、その候補のみ落として残りを通す。
+ */
+function parseElementsMessage(raw: Record<string, unknown>): ContentToBackground | undefined {
 	if (!Array.isArray(raw.candidates)) return undefined;
 
 	// 「先頭 N 件を取ってから絞る」と、無効な候補が前に並ぶだけで有効な候補が
@@ -164,6 +213,26 @@ export function parseContentMessage(raw: unknown): ContentToBackground | undefin
 	if (candidates.length === 0) return undefined;
 
 	return { kind: 'media-elements-detected', candidates };
+}
+
+/**
+ * 配信リクエストの雛形を検証する。
+ *
+ * ここでは**形だけ**を見る。宛先が配信元かどうかは `media/ump/endpoint.ts`
+ * が判定し、Background が取り込む直前に通す。
+ */
+function parseSabrCaptureMessage(raw: Record<string, unknown>): ContentToBackground | undefined {
+	const { url, body } = raw;
+
+	if (typeof url !== 'string' || url.length === 0 || url.length > MAX_SABR_URL_LENGTH) {
+		return undefined;
+	}
+	if (!isHttpUrl(url)) return undefined;
+	if (typeof body !== 'string' || body.length === 0 || body.length > MAX_SABR_BODY_LENGTH) {
+		return undefined;
+	}
+
+	return { kind: 'sabr-request-captured', url, body };
 }
 
 function parseId(value: unknown): string | undefined {
@@ -282,6 +351,28 @@ export function parseOffscreenMessage(raw: unknown): OffscreenToBackground | und
 	return undefined;
 }
 
+/**
+ * 配信リクエストの雛形を検証する。
+ *
+ * **宛先の妥当性はここでは見ない**（`shared` は `media/` へ依存できないため）。
+ * 配信元かどうかは取得の直前に Offscreen 側で確かめる。
+ */
+function parseSabrCapture(value: unknown): SabrCapture | undefined {
+	if (!isRecord(value)) return undefined;
+
+	const { url, body, capturedAt } = value;
+	if (typeof url !== 'string' || url.length === 0 || url.length > MAX_SABR_URL_LENGTH) {
+		return undefined;
+	}
+	if (!isHttpUrl(url)) return undefined;
+	if (typeof body !== 'string' || body.length === 0 || body.length > MAX_SABR_BODY_LENGTH) {
+		return undefined;
+	}
+	if (typeof capturedAt !== 'number' || !Number.isFinite(capturedAt)) return undefined;
+
+	return { url, body, capturedAt };
+}
+
 /** Background から届いた指示を検証する（Offscreen 側の受け口）。 */
 export function parseAssemblyCommand(raw: unknown): BackgroundToOffscreen | undefined {
 	if (!isRecord(raw)) return undefined;
@@ -304,15 +395,31 @@ export function parseAssemblyCommand(raw: unknown): BackgroundToOffscreen | unde
 			if (representationId === undefined) return undefined;
 		}
 
+		let audioManifestUrl: string | undefined;
+		if (raw.audioManifestUrl !== undefined) {
+			audioManifestUrl = parseId(raw.audioManifestUrl);
+			if (audioManifestUrl === undefined || !isHttpUrl(audioManifestUrl)) return undefined;
+		}
+
 		return {
 			kind: 'assemble',
 			taskId,
 			manifestUrl,
+			...(audioManifestUrl !== undefined && { audioManifestUrl }),
 			format: raw.format,
 			...(representationId !== undefined && { representationId }),
 			maxBytes,
 			allowPrivateHosts: raw.allowPrivateHosts === true,
 		};
+	}
+
+	if (raw.kind === 'assemble-ump') {
+		const taskId = parseId(raw.taskId);
+		const maxBytes = parseCount(raw.maxBytes);
+		const capture = parseSabrCapture(raw.capture);
+		if (taskId === undefined || maxBytes === undefined || capture === undefined) return undefined;
+
+		return { kind: 'assemble-ump', taskId, capture, maxBytes };
 	}
 
 	if (raw.kind === 'cancel-assembly') {

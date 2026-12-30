@@ -21,6 +21,10 @@ const DOWNLOADABLE_TYPES: ReadonlySet<MediaType> = new Set<MediaType>([
 	'audio',
 	'hls',
 	'dash',
+	// UMP はページのプレイヤーが送ったリクエストの雛形が揃って初めて
+	// 取得できる。揃うまでは `unsupportedReason` が付いており、
+	// その時点で下の判定に引っかかって保存操作は出ない
+	'ump',
 ]);
 
 const DRM_REJECTED = 'DRM で保護されているため保存できません';

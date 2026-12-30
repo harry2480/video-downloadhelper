@@ -1,5 +1,6 @@
 import { isBlockedUrl } from '../media/blocklist';
 import type { DetectionInput } from '../media/detected-media.model';
+import { isYouTubeHost } from '../media/url';
 import { fireAndForget } from './fire-and-forget';
 import type { MediaRegistry } from './media-registry';
 
@@ -34,6 +35,26 @@ function parseContentLength(value: string | undefined): number | undefined {
 	if (value === undefined) return undefined;
 	const parsed = Number(value);
 	return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+/** `Content-Range: bytes start-end/total` から全体サイズを取り出す。 */
+export function parseContentRangeTotal(value: string | undefined): number | undefined {
+	if (value === undefined) return undefined;
+	const match = /^bytes\s+\d+-\d+\/(\d+)$/i.exec(value.trim());
+	if (!match) return undefined;
+	const parsed = Number(match[1]);
+	return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+/** YouTube の `clen`（コンテンツ全体のバイト数）を取り出す。 */
+export function parseUrlContentLength(url: string): number | undefined {
+	try {
+		const parsedUrl = new URL(url);
+		if (!isYouTubeHost(parsedUrl.hostname)) return undefined;
+		return parseContentLength(parsedUrl.searchParams.get('clen') ?? undefined);
+	} catch {
+		return undefined;
+	}
 }
 
 /**
@@ -96,7 +117,10 @@ async function handleResponse(
 	if (details.initiator && isBlockedUrl(details.initiator)) return;
 
 	const contentType = findHeader(details.responseHeaders, 'content-type');
-	const contentLength = parseContentLength(findHeader(details.responseHeaders, 'content-length'));
+	const contentLength =
+		parseContentRangeTotal(findHeader(details.responseHeaders, 'content-range')) ??
+		parseUrlContentLength(details.url) ??
+		parseContentLength(findHeader(details.responseHeaders, 'content-length'));
 
 	const input: DetectionInput = {
 		tabId: details.tabId,

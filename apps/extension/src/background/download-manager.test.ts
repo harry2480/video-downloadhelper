@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { DetectionInput } from '../media/detected-media.model';
 import { variantKey } from '../media/variant-selection';
-import type { AssemblerPort, AssemblyJob } from '../shared/ports/assembler.port';
+import type { AssemblerPort, AssemblyJob, UmpAssemblyJob } from '../shared/ports/assembler.port';
 import type {
 	DownloaderPort,
 	DownloadSnapshot,
@@ -9,7 +9,8 @@ import type {
 } from '../shared/ports/download.port';
 import type { DetectedMediaRepository } from '../shared/storage/detected-media.repository';
 import type { DownloadTaskRepository } from '../shared/storage/download-task.repository';
-import type { DetectedMedia, DownloadTask } from '../shared/types';
+import type { SabrCaptureRepository } from '../shared/storage/sabr-capture.repository';
+import type { DetectedMedia, DownloadTask, SabrCapture } from '../shared/types';
 import { err, ok } from '../shared/utils';
 import { DownloadManager } from './download-manager';
 import { MediaRegistry } from './media-registry';
@@ -24,6 +25,7 @@ import { MediaRegistry } from './media-registry';
 const TAB_ID = 1;
 const MP4_URL = 'https://cdn.example.com/movie.mp4';
 const HLS_URL = 'https://cdn.example.com/master.m3u8';
+const UMP_URL = 'https://rr1---sn-x.googlevideo.com/videoplayback?sabr=1';
 
 function input(sourceUrl: string, overrides: Partial<DetectionInput> = {}): DetectionInput {
 	return {
@@ -50,7 +52,19 @@ function createHarness() {
 			mediaStore.delete(tabId);
 		},
 	};
-	const registry = new MediaRegistry(mediaRepository, () => undefined);
+	const captures = new Map<number, SabrCapture>();
+	const captureRepository: SabrCaptureRepository = {
+		async findByTab(tabId) {
+			return captures.get(tabId);
+		},
+		async saveForTab(tabId, capture) {
+			captures.set(tabId, capture);
+		},
+		async clearTab(tabId) {
+			captures.delete(tabId);
+		},
+	};
+	const registry = new MediaRegistry(mediaRepository, captureRepository, () => undefined);
 
 	let stored: DownloadTask[] = [];
 	const taskRepository: DownloadTaskRepository = {
@@ -89,10 +103,16 @@ function createHarness() {
 	const released: string[] = [];
 	let startAssemblyFails = false;
 
+	const umpJobs: UmpAssemblyJob[] = [];
+
 	const assembler: AssemblerPort = {
 		async start(job) {
 			if (startAssemblyFails) throw new Error('offscreen を作れない');
 			jobs.push(job);
+		},
+		async startUmp(job) {
+			if (startAssemblyFails) throw new Error('offscreen を作れない');
+			umpJobs.push(job);
 		},
 		async cancel(taskId) {
 			cancelledJobs.push(taskId);
@@ -122,6 +142,8 @@ function createHarness() {
 		cancelled,
 		broadcasts,
 		jobs,
+		umpJobs,
+		captures,
 		cancelledJobs,
 		released,
 		failAssemblyStart() {
@@ -146,6 +168,17 @@ function createHarness() {
 		/** Service Worker が依頼の途中で止まった状態を作る */
 		strandTask() {
 			stored = stored.map((task) => ({ ...task, status: 'queued' as const }));
+		},
+		/** UMP を検出し、取得の雛形も揃った状態にする */
+		async detectUmp(options: { withCapture?: boolean } = {}) {
+			if (options.withCapture !== false) {
+				await registry.attachSabrCapture(
+					TAB_ID,
+					{ url: UMP_URL, body: 'AAAA', capturedAt: 1_000 },
+					registry.currentGeneration(TAB_ID),
+				);
+			}
+			return this.detect(UMP_URL, { contentType: 'application/vnd.yt-ump' });
 		},
 		async detectHls(sourceUrl: string = HLS_URL) {
 			const found = await this.detect(sourceUrl);
@@ -304,7 +337,7 @@ describe('start', () => {
 				taskId: 'task-1',
 				manifestUrl: HLS_URL,
 				format: 'hls',
-				maxBytes: 2 * 1024 * 1024 * 1024,
+				maxBytes: 64 * 1024 * 1024 * 1024,
 				allowPrivateHosts: false,
 			},
 		]);
@@ -321,6 +354,51 @@ describe('start', () => {
 
 		expect(harness.jobs).toHaveLength(0);
 		expect(harness.tasks[0]?.status).toBe('failed');
+	});
+
+	it('UMP は雛形を添えて Offscreen へ依頼する', async () => {
+		const harness = createHarness();
+		const media = await harness.detectUmp();
+
+		await harness.manager.start(TAB_ID, { mediaId: media.id });
+
+		// マニフェストが無いため、通常の組み立てには回さない
+		expect(harness.jobs).toHaveLength(0);
+		expect(harness.started).toHaveLength(0);
+		expect(harness.umpJobs[0]).toMatchObject({
+			taskId: 'task-1',
+			capture: { url: UMP_URL, body: 'AAAA' },
+		});
+		expect(harness.tasks[0]?.status).toBe('processing');
+	});
+
+	it('UMP の雛形が届く前は保存操作を受け付けない', async () => {
+		const harness = createHarness();
+		const media = await harness.detectUmp({ withCapture: false });
+
+		await harness.manager.start(TAB_ID, { mediaId: media.id });
+
+		expect(harness.umpJobs).toHaveLength(0);
+		expect(harness.tasks[0]).toMatchObject({
+			status: 'failed',
+			error: expect.stringContaining('対応していません'),
+		});
+	});
+
+	it('雛形が失われていたら始めない', async () => {
+		// 雛形が無いと続きを求められず、途中までのファイルが出来る。
+		// 開始までの間に Service Worker が停止して storage が空になる場合がある
+		const harness = createHarness();
+		const media = await harness.detectUmp();
+		harness.captures.clear();
+
+		await harness.manager.start(TAB_ID, { mediaId: media.id });
+
+		expect(harness.umpJobs).toHaveLength(0);
+		expect(harness.tasks[0]).toMatchObject({
+			status: 'failed',
+			error: expect.stringContaining('再読み込み'),
+		});
 	});
 
 	it('検出元がプライベートならプライベート宛を許す', async () => {
@@ -355,7 +433,7 @@ describe('start', () => {
 	});
 
 	it('推定サイズが上限を超えるなら取りかからない', async () => {
-		// 組み立ては全体をメモリへ載せる。始めてから落ちるより先に伝える
+		// 桁違いの推定値は壊れたマニフェスト。始めてから落ちるより先に伝える
 		const harness = createHarness();
 		const media = await harness.detectHls();
 		await harness.enrich(media.dedupeKey, {
@@ -363,7 +441,7 @@ describe('start', () => {
 				{
 					id: 'v0',
 					url: 'https://cdn.example.com/1080/index.m3u8',
-					estimatedSize: 3 * 1024 * 1024 * 1024,
+					estimatedSize: 128 * 1024 * 1024 * 1024,
 				},
 			],
 		});
@@ -380,7 +458,7 @@ describe('start', () => {
 		expect(harness.jobs).toHaveLength(0);
 		expect(harness.tasks[0]).toMatchObject({
 			status: 'failed',
-			error: expect.stringContaining('2GB'),
+			error: expect.stringContaining('上限'),
 		});
 	});
 
@@ -500,7 +578,7 @@ describe('進捗の取り込み', () => {
 		await harness.manager.start(TAB_ID, { mediaId: media.id });
 		harness.strandTask();
 
-		harness.advance(60_000);
+		harness.advance(5 * 60_000);
 		await harness.manager.refresh();
 
 		expect(harness.tasks[0]?.status).toBe('failed');
@@ -797,7 +875,7 @@ describe('タブ単位の扱い', () => {
 		const OTHER_TAB = 2;
 		const harness = createHarness();
 		harness.seedTasks(
-			Array.from({ length: 100 }, (_, index) => ({
+			Array.from({ length: 1_000 }, (_, index) => ({
 				id: `old-${index}`,
 				mediaId: `2:https://cdn.example.com/${index}.mp4`,
 				tabId: OTHER_TAB,
@@ -811,7 +889,7 @@ describe('タブ単位の扱い', () => {
 		const media = await harness.detect(MP4_URL);
 		await harness.manager.start(TAB_ID, { mediaId: media.id });
 
-		expect(harness.tasks).toHaveLength(100);
+		expect(harness.tasks).toHaveLength(1_000);
 		expect(harness.broadcasts.map((entry) => entry.tabId)).toContain(OTHER_TAB);
 	});
 

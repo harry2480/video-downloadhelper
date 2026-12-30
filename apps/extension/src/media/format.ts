@@ -71,6 +71,7 @@ const TYPE_LABELS: Record<MediaType, string> = {
 	direct: '動画ファイル',
 	hls: 'HLS',
 	dash: 'DASH',
+	ump: 'YouTube配信（UMP）',
 	audio: '音声',
 	unknown: '不明',
 };

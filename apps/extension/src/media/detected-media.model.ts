@@ -3,13 +3,15 @@ import { err, ok, type Result } from '../shared/utils';
 import { isBlockedUrl } from './blocklist';
 import { detectMediaType, isBlobUrl, isFetchableUrl, isSupportedMediaType } from './media-type';
 import { toDedupeKey } from './url';
+import { isYouTubeSearchSound, UMP_UNSUPPORTED } from './youtube';
 
 export type DetectionRejection =
 	| { type: 'blob-url' }
 	| { type: 'not-fetchable' }
 	| { type: 'unsupported-format' }
 	| { type: 'invalid-url' }
-	| { type: 'blocked-site' };
+	| { type: 'blocked-site' }
+	| { type: 'site-sound' };
 
 export type DetectionInput = {
 	tabId: number;
@@ -50,6 +52,7 @@ export function createDetectedMedia(
 		return err({ type: 'blocked-site' });
 	}
 	if (isBlobUrl(input.sourceUrl)) return err({ type: 'blob-url' });
+	if (isYouTubeSearchSound(input.sourceUrl)) return err({ type: 'site-sound' });
 	if (!isFetchableUrl(input.sourceUrl)) return err({ type: 'not-fetchable' });
 
 	const type: MediaType = detectMediaType({
@@ -75,7 +78,10 @@ export function createDetectedMedia(
 		...(input.width !== undefined && { width: input.width }),
 		...(input.height !== undefined && { height: input.height }),
 		...(input.bitrate !== undefined && { bitrate: input.bitrate }),
-		...(input.estimatedSize !== undefined && { estimatedSize: input.estimatedSize }),
+		// UMP の応答サイズはパケット分であり、本編全体の容量ではない。
+		...(type !== 'ump' &&
+			input.estimatedSize !== undefined && { estimatedSize: input.estimatedSize }),
+		...(type === 'ump' && { unsupportedReason: UMP_UNSUPPORTED }),
 		detectedBy: input.detectedBy,
 		...(input.drm !== undefined && { drm: input.drm }),
 		detectedAt: input.detectedAt,
@@ -128,6 +134,23 @@ export function applyManifestFailure(media: DetectedMedia, reason: string): Dete
 	return { ...media, unsupportedReason: reason };
 }
 
+/**
+ * UMP の取得に必要な雛形が揃ったことを反映する。
+ *
+ * UMP は URL だけでは続きを取得できず、ページのプレイヤーが送った
+ * リクエストの雛形が要る（`shared/types.ts` の `SabrCapture`）。
+ * 雛形が無い間は「未対応」として保存操作を出さず、揃った時点で外す。
+ *
+ * **雛形が無い状態へは戻さない。** 一度取れた雛形はタブが遷移するまで
+ * 有効で、遷移時は検出結果ごと捨てられる。
+ */
+export function applySabrCaptureReady(media: DetectedMedia): DetectedMedia {
+	if (media.type !== 'ump') return media;
+
+	const { unsupportedReason: _pending, ...rest } = media;
+	return rest;
+}
+
 /** 検出方式の優先度。大きいほど信頼できる情報とみなす。 */
 const SOURCE_PRIORITY: Record<DetectionSource, number> = {
 	// マニフェスト解析済みが最も情報量が多い
@@ -162,11 +185,24 @@ export function mergeDetectedMedia(
 		detectedAt: Math.min(existing.detectedAt, incoming.detectedAt),
 		// variants は解析済みの情報。どちらかにあれば残す
 		...pickVariants(primary, secondary),
+		// 範囲リクエストはチャンクごとの小さい Content-Length を持つ。
+		// 同一ストリームを統合する際は、確認できた最大値を全体サイズとする。
+		...pickEstimatedSize(existing, incoming),
 		// DRM 判定はどちらかが true なら true（安全側へ倒す）
 		...(existing.drm || incoming.drm ? { drm: true } : {}),
 	};
 
 	return merged;
+}
+
+function pickEstimatedSize(
+	existing: DetectedMedia,
+	incoming: DetectedMedia,
+): Pick<DetectedMedia, 'estimatedSize'> | Record<string, never> {
+	const sizes = [existing.estimatedSize, incoming.estimatedSize].filter(
+		(size): size is number => size !== undefined && Number.isFinite(size) && size > 0,
+	);
+	return sizes.length > 0 ? { estimatedSize: Math.max(...sizes) } : {};
 }
 
 function stripUndefined(media: DetectedMedia): Partial<DetectedMedia> {

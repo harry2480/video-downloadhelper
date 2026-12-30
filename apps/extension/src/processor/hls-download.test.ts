@@ -31,6 +31,24 @@ function playlist(overrides: Partial<ParsedMediaPlaylist> = {}): ParsedMediaPlay
 }
 
 describe('planHlsDownload', () => {
+	it('分離音声も取得計画に含め、MP4 結合を選ぶ', () => {
+		const plan = planHlsDownload(playlist(), {
+			audioPlaylist: playlist({
+				segments: [segment({ uri: 'https://cdn.example.com/audio0.aac' })],
+				segmentFormat: 'ts',
+			}),
+			canMux: true,
+		});
+
+		expect(plan).toMatchObject({
+			ok: true,
+			value: {
+				container: 'mp4',
+				audioSegments: [{ url: 'https://cdn.example.com/audio0.aac' }],
+			},
+		});
+	});
+
 	it('TS セグメントを順番どおりに並べる', () => {
 		const plan = planHlsDownload(playlist());
 
@@ -97,7 +115,7 @@ describe('planHlsDownload', () => {
 
 	it('セグメントが多すぎるなら対応しない', () => {
 		// 1 回の保存操作でいくらでもリクエストを出させない
-		const many = Array.from({ length: 20_001 }, (_, index) =>
+		const many = Array.from({ length: 200_001 }, (_, index) =>
 			segment({ uri: `https://cdn.example.com/seg${index}.ts`, sequenceNumber: index }),
 		);
 
@@ -111,7 +129,7 @@ describe('planHlsDownload', () => {
 	it('初期化セグメントを展開した後の本数にも上限を掛ける', () => {
 		// #EXT-X-MAP はセグメントごとに切り替えられる。展開前だけを見ると、
 		// 1 回の保存操作で実際に出る取得回数が倍になる
-		const many = Array.from({ length: 15_000 }, (_, index) =>
+		const many = Array.from({ length: 150_000 }, (_, index) =>
 			segment({
 				uri: `https://cdn.example.com/seg${index}.m4s`,
 				sequenceNumber: index,
@@ -129,7 +147,7 @@ describe('planHlsDownload', () => {
 	it('鍵の種類が多すぎるなら対応しない', () => {
 		// 鍵は URL ごとに 1 回しか取らないが、全部違えば重複排除が効かず、
 		// セグメント数と同じだけリクエストが出る
-		const many = Array.from({ length: 300 }, (_, index) =>
+		const many = Array.from({ length: 8_193 }, (_, index) =>
 			segment({
 				uri: `https://cdn.example.com/seg${index}.ts`,
 				sequenceNumber: index,
