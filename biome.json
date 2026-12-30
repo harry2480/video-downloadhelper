@@ -1,5 +1,5 @@
 {
-	"$schema": "https://biomejs.dev/schemas/2.5.11/schema.json",
+	"$schema": "https://biomejs.dev/schemas/2.6.12/schema.json",
 	"assist": { "actions": { "source": { "organizeImports": "on" } } },
 	"formatter": {
 		"indentStyle": "tab",
@@ -80,6 +80,9 @@
 			"!**/.claude",
 			"!**/test/fixtures",
 			"!**/public/ffmpeg",
+			"!**/*.md",
+			"!**/*.yml",
+			"!**/*.yaml",
 			"!**/public/sabr-hook.js"
 		]
 	}
