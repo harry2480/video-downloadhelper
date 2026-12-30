@@ -241,7 +241,7 @@ describe('planDashDownload', () => {
 		});
 
 		it('音声側のセグメントが多すぎれば対応しない', () => {
-			const many = Array.from({ length: 20_001 }, (_, index) => ({
+			const many = Array.from({ length: 200_001 }, (_, index) => ({
 				uri: `https://cdn.example.com/dash/a${index}.m4s`,
 			}));
 
@@ -448,7 +448,7 @@ describe('planDashDownload', () => {
 
 	describe('上限', () => {
 		it('セグメントが多すぎるなら対応しない', () => {
-			const many = Array.from({ length: 20_001 }, (_, index) => ({
+			const many = Array.from({ length: 200_001 }, (_, index) => ({
 				uri: `https://cdn.example.com/dash/${index}.m4s`,
 			}));
 

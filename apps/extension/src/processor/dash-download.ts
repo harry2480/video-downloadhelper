@@ -21,7 +21,7 @@ const UNSAFE_SEGMENT = '取得できない URL のセグメントが含まれて
 const TOO_MANY_SEGMENTS = 'セグメントが多すぎます';
 
 /** HLS と揃える。1 回の保存操作でいくらでもリクエストを出させない。 */
-const MAX_SEGMENTS = 20_000;
+const MAX_SEGMENTS = 200_000;
 
 type DashDownloadPlan = {
 	/** 取得する順に並んだ単位。初期化セグメントは先頭 */

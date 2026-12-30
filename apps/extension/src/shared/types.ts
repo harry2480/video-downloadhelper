@@ -31,6 +31,9 @@ export type MediaVariant = {
 	/** 音声のみの Representation / Variant か */
 	audioOnly?: boolean;
 
+	/** HLS の分離音声プレイリスト。未指定なら映像側へ多重化済み */
+	audioUrl?: string;
+
 	/**
 	 * 配信側が付けた識別子（DASH の `Representation@id`）。
 	 *

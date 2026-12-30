@@ -303,6 +303,13 @@ describe('mergeDetectedMedia', () => {
 });
 
 describe('upsertDetectedMedia', () => {
+	it('同一ストリームのチャンク統合では大きい推定サイズを残す', () => {
+		const first = create({ estimatedSize: 123_456 });
+		const second = create({ estimatedSize: 6_789 });
+
+		expect(upsertDetectedMedia([first], second)[0]?.estimatedSize).toBe(123_456);
+	});
+
 	it('新規のメディアを末尾へ追加する', () => {
 		const a = create({ sourceUrl: 'https://cdn.example.com/a.m3u8' });
 		const b = create({ sourceUrl: 'https://cdn.example.com/b.m3u8' });

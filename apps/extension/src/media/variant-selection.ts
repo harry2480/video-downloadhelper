@@ -43,6 +43,7 @@ export function variantKey(variant: MediaVariant): string {
 		// DASH では音声と映像の Representation が BaseURL を共有しうる。
 		// 映像側に解像度が無く帯域も近いと、これが無いと衝突する
 		variant.audioOnly ?? null,
+		variant.audioUrl ?? null,
 	]);
 }
 

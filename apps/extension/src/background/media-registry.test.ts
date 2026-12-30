@@ -100,26 +100,26 @@ describe('タブあたりの上限', () => {
 		// DOM 検出は内容がページ側の操作で決まるため、上限がないと際限なく増える
 		const { registry, store } = createRegistry();
 
-		await registerMany(registry, 210);
+		await registerMany(registry, 2_010);
 
-		expect(store.get(TAB_ID)).toHaveLength(200);
+		expect(store.get(TAB_ID)).toHaveLength(2_000);
 	});
 
 	it('上限に達していても既存項目の統合は通す', async () => {
 		const { registry, store } = createRegistry();
 
-		await registerMany(registry, 200);
+		await registerMany(registry, 2_000);
 		// 既に登録済みの URL を、より情報の多い検出方式で送り直す
 		await registry.register(input('https://cdn.example.com/0.mp4', { detectedBy: 'manifest' }), 0);
 
-		expect(store.get(TAB_ID)).toHaveLength(200);
+		expect(store.get(TAB_ID)).toHaveLength(2_000);
 		expect(store.get(TAB_ID)?.[0]?.detectedBy).toBe('manifest');
 	});
 
 	it('クリア後は再び取り込める', async () => {
 		const { registry, store } = createRegistry();
 
-		await registerMany(registry, 200);
+		await registerMany(registry, 2_000);
 		await registry.clearTab(TAB_ID);
 		await registry.register(
 			input('https://cdn.example.com/after.mp4'),

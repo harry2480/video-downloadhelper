@@ -3,7 +3,7 @@
 	"name": "Video Download Helper",
 	"version": "0.1.0",
 	"description": "ページ内の動画・音声ストリームを検出して保存します",
-	"permissions": ["downloads", "storage", "webRequest", "offscreen"],
+	"permissions": ["downloads", "storage", "unlimitedStorage", "webRequest", "offscreen"],
 	"icons": {
 		"16": "src/icons/icon-16.png",
 		"32": "src/icons/icon-32.png",

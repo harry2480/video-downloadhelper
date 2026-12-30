@@ -35,6 +35,16 @@ describe('analyzeHlsManifest', () => {
 480p/index.m3u8`;
 
 	describe('Master Playlist', () => {
+		it('分離音声の Media Playlist URL を Variant に紐づける', () => {
+			const content = `#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Japanese",DEFAULT=YES,URI="audio/index.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720,CODECS="avc1.64001f",AUDIO="audio"
+video/index.m3u8`;
+			const variant = unwrap(analyzeHlsManifest(content, BASE_URL)).variants?.[0];
+
+			expect(variant?.audioUrl).toBe('https://cdn.example.com/hls/audio/index.m3u8');
+		});
+
 		it('取得できないスキームの Variant を捨てる', () => {
 			// マニフェストの中身はページ側が決められる。相対 URL の解決結果として
 			// file: や data: が現れうるため、保存対象へ入れない

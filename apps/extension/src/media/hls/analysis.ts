@@ -41,6 +41,14 @@ export function estimateVariantSize(
 }
 
 function toMediaVariants(parsed: ParsedMasterPlaylist): MediaVariant[] {
+	const audioByGroup = new Map<string, string>();
+	for (const rendition of parsed.audioRenditions) {
+		if (rendition.uri === undefined) continue;
+		if (!audioByGroup.has(rendition.groupId) || rendition.isDefault) {
+			audioByGroup.set(rendition.groupId, rendition.uri);
+		}
+	}
+
 	// 並べ替えは map より前に行う。BANDWIDTH は #EXT-X-STREAM-INF の必須属性で
 	// この時点では必ず存在するため、既定値の分岐を持たずに済む。
 	// 高画質を先頭にする。既定で最高品質を選ばせるため（要件定義 4.4）
@@ -60,6 +68,10 @@ function toMediaVariants(parsed: ParsedMasterPlaylist): MediaVariant[] {
 				...(variant.frameRate !== undefined && { fps: variant.frameRate }),
 				// CODECS は順不同。並び順で映像・音声を決めない
 				...classifyCodecs(variant.codecs),
+				...(variant.audioGroupId !== undefined &&
+					audioByGroup.get(variant.audioGroupId) !== undefined && {
+						audioUrl: audioByGroup.get(variant.audioGroupId),
+					}),
 			}),
 		);
 }

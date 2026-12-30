@@ -22,8 +22,10 @@ import type { DetectedMedia } from '../shared/types';
  * DOM 検出は検出内容がページ側の操作で決まるため、上限がないと
  * 際限なく増える。1 件追加ごとに配列全体の読み書きが走るため、
  * 増えるほど遅くなり storage の容量も圧迫する（要件定義 2.7）。
+ * chrome.storage.session は 10MB。1 件あたり数百バイトなので、
+ * 2,000 件でも容量には余裕がある。
  */
-const MAX_MEDIA_PER_TAB = 200;
+const MAX_MEDIA_PER_TAB = 2_000;
 
 export class MediaRegistry {
 	/**

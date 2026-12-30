@@ -162,11 +162,24 @@ export function mergeDetectedMedia(
 		detectedAt: Math.min(existing.detectedAt, incoming.detectedAt),
 		// variants は解析済みの情報。どちらかにあれば残す
 		...pickVariants(primary, secondary),
+		// 範囲リクエストはチャンクごとの小さい Content-Length を持つ。
+		// 同一ストリームを統合する際は、確認できた最大値を全体サイズとする。
+		...pickEstimatedSize(existing, incoming),
 		// DRM 判定はどちらかが true なら true（安全側へ倒す）
 		...(existing.drm || incoming.drm ? { drm: true } : {}),
 	};
 
 	return merged;
+}
+
+function pickEstimatedSize(
+	existing: DetectedMedia,
+	incoming: DetectedMedia,
+): Pick<DetectedMedia, 'estimatedSize'> | Record<string, never> {
+	const sizes = [existing.estimatedSize, incoming.estimatedSize].filter(
+		(size): size is number => size !== undefined && Number.isFinite(size) && size > 0,
+	);
+	return sizes.length > 0 ? { estimatedSize: Math.max(...sizes) } : {};
 }
 
 function stripUndefined(media: DetectedMedia): Partial<DetectedMedia> {
