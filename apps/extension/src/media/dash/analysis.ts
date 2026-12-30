@@ -1,5 +1,5 @@
 import type { MediaVariant } from '../../shared/types';
-import { classifyCodecs } from '../codecs';
+import { classifyCodecs, hasLimitedPlayback } from '../codecs';
 import { isFetchableUrl } from '../media-type';
 import { parseMpd } from './parser';
 import type { DashAdaptationSet, DashRepresentation, ParsedMpd } from './types';
@@ -60,6 +60,30 @@ function pickPrimarySet(mpd: ParsedMpd): DashAdaptationSet | undefined {
 		mpd.adaptationSets.find((set) => set.contentType === 'video') ??
 		mpd.adaptationSets.find((set) => set.contentType === 'audio')
 	);
+}
+
+/** 標準プレイヤーで映像が出ない形式の Representation か。 */
+function isLimited(representation: DashRepresentation): boolean {
+	return hasLimitedPlayback(classifyCodecs(representation.codecs).videoCodec);
+}
+
+/**
+ * 画質の候補。**一覧と保存計画（`processor/dash-download.ts`）で同じものを使う。**
+ * 片方だけ広いと、選べるのに保存できない画質ができる。
+ *
+ * 形式ごとに AdaptationSet を分ける配信がある。先頭の組が標準プレイヤーで
+ * 映らない形式だけなら、映る形式の組も候補に加える。それ以外の組は
+ * 早送り用や別アングルのことがあるため加えない。
+ */
+export function listCandidates(mpd: ParsedMpd): readonly DashRepresentation[] {
+	const primary = pickPrimarySet(mpd);
+	if (primary === undefined) return [];
+	if (!primary.representations.every(isLimited)) return primary.representations;
+
+	const playable = mpd.adaptationSets.find(
+		(set) => set.contentType === 'video' && !set.representations.some(isLimited),
+	);
+	return [...primary.representations, ...(playable?.representations ?? [])];
 }
 
 /** 推定ファイルサイズ（バイト）。BANDWIDTH は bit/s なので 8 で割る。 */
@@ -141,15 +165,16 @@ export function analyzeMpd(
 	//
 	// id が重複していると、保存側は「一意に決まらない」として必ず失敗する
 	// （`processor/dash-download.ts`）。出しても選べないので先に洗い出す
+	const candidates = listCandidates(mpd);
 	const seenIds = new Set<string>();
 	const duplicatedIds = new Set<string>();
-	for (const representation of primary.representations) {
+	for (const representation of candidates) {
 		if (seenIds.has(representation.id)) duplicatedIds.add(representation.id);
 		seenIds.add(representation.id);
 	}
 
 	const usable: { representation: DashRepresentation; url: string }[] = [];
-	for (const representation of primary.representations) {
+	for (const representation of candidates) {
 		// セグメントが 1 本も無ければ、選ばせても保存の段で必ず失敗する
 		if (representation.segments.length === 0) continue;
 
@@ -170,6 +195,8 @@ export function analyzeMpd(
 	// 高画質を先頭にする。既定で最高品質を選ばせるため（要件定義 4.4）
 	const sorted = [...usable].sort(
 		(a, b) =>
+			// 標準プレイヤーで映らない形式は、画質が高くても既定にしない
+			Number(isLimited(a.representation)) - Number(isLimited(b.representation)) ||
 			(b.representation.height ?? 0) - (a.representation.height ?? 0) ||
 			(b.representation.bandwidth ?? 0) - (a.representation.bandwidth ?? 0),
 	);

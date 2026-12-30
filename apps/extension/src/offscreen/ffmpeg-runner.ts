@@ -43,6 +43,7 @@ const MOUNT_POINT = '/input';
 const VIDEO_INPUT = 'video-input';
 const AUDIO_INPUT = 'audio-input';
 const OUTPUT = 'output.mp4';
+const PROBE_OUTPUT = 'probe.txt';
 
 export function createFfmpegRunner(): MuxerPort {
 	/**
@@ -121,6 +122,36 @@ export function createFfmpegRunner(): MuxerPort {
 		return { video: VIDEO_INPUT, audio: AUDIO_INPUT, mounted: false };
 	}
 
+	/**
+	 * H.265 の映像に付け直すタグ。不要なら空。
+	 *
+	 * `-c copy` で MP4 に入れると `hev1` が付くことがあり、macOS の標準
+	 * プレイヤーでは映像が出ず音だけが鳴る。`hvc1` なら再生できる。
+	 * Dolby Vision（`dvh1` 等）は別の情報を伴うため触らない。
+	 */
+	async function hevcTagArgs(ffmpeg: FFmpeg, input: string): Promise<string[]> {
+		try {
+			await ffmpeg.ffprobe([
+				'-v',
+				'error',
+				'-select_streams',
+				'v:0',
+				'-show_entries',
+				'stream=codec_name,codec_tag_string',
+				'-of',
+				'default=noprint_wrappers=1:nokey=1',
+				input,
+				'-o',
+				PROBE_OUTPUT,
+			]);
+			const [codec, tag] = String(await ffmpeg.readFile(PROBE_OUTPUT, 'utf8')).split('\n');
+			return codec?.trim() === 'hevc' && tag?.startsWith('dv') !== true ? ['-tag:v', 'hvc1'] : [];
+		} catch {
+			// 調べられなくても結合はできる。タグだけのために保存を失敗させない
+			return [];
+		}
+	}
+
 	return {
 		async mux(video, audio) {
 			let ffmpeg: FFmpeg | undefined;
@@ -145,6 +176,7 @@ export function createFfmpegRunner(): MuxerPort {
 						'1:a:0',
 						'-c',
 						'copy',
+						...(await hevcTagArgs(ffmpeg, inputs.video)),
 						'-movflags',
 						'faststart',
 						OUTPUT,
@@ -167,7 +199,11 @@ export function createFfmpegRunner(): MuxerPort {
 			} finally {
 				if (ffmpeg !== undefined) {
 					// 成否によらず片付ける。残すと次の実行の入力とぶつかる
-					await cleanup(ffmpeg, mounted ? [OUTPUT] : [VIDEO_INPUT, AUDIO_INPUT, OUTPUT]);
+					await cleanup(ffmpeg, [
+						PROBE_OUTPUT,
+						OUTPUT,
+						...(mounted ? [] : [VIDEO_INPUT, AUDIO_INPUT]),
+					]);
 					if (mounted) await ffmpeg.unmount(MOUNT_POINT).catch(() => undefined);
 				}
 			}

@@ -52,6 +52,18 @@ export function isAudioCodec(codec: string): boolean {
 	return startsWithAny(codec, AUDIO_PREFIXES);
 }
 
+/** macOS の標準プレイヤー（QuickTime）が映像を表示できない形式。音声だけが鳴る。 */
+const LIMITED_PLAYBACK_PREFIXES = ['vp08', 'vp09', 'vp8', 'vp9'];
+
+/**
+ * 標準プレイヤーで映像が出ない形式か。
+ *
+ * 保存はできるが、既定で選ぶと「音しか出ない動画」に見える。
+ */
+export function hasLimitedPlayback(codec: string | undefined): boolean {
+	return codec !== undefined && startsWithAny(codec, LIMITED_PLAYBACK_PREFIXES);
+}
+
 /**
  * コーデック一覧から映像・音声を取り出す。
  *

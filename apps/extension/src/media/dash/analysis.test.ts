@@ -387,3 +387,24 @@ describe('findSeparateAudio', () => {
 		expect(findSeparateAudio(parse(mpd(VIDEO_SET)))).toBeUndefined();
 	});
 });
+
+describe('標準プレイヤーで映らない形式', () => {
+	const VP9 =
+		'<AdaptationSet contentType="video"><Representation id="vp9" height="2160" bandwidth="1000" codecs="vp09.00.40.08"><BaseURL>vp9.mp4</BaseURL></Representation></AdaptationSet>';
+	const AVC =
+		'<AdaptationSet contentType="video"><Representation id="avc" height="1080" bandwidth="1000" codecs="avc1.640028"><BaseURL>avc.mp4</BaseURL></Representation></AdaptationSet>';
+	const heights = (...sets: string[]) =>
+		unwrap(analyzeMpd(mpd(sets.join('')), BASE)).variants?.map((variant) => variant.height);
+
+	it('先頭の組が VP9 だけなら H.264 の組も出し、H.264 を既定にする', () => {
+		expect(heights(VP9, AVC)).toEqual([1080, 2160]);
+	});
+
+	it('先頭の組が H.264 なら他の組は加えない', () => {
+		expect(heights(AVC, VP9)).toEqual([1080]);
+	});
+
+	it('VP9 しか無ければそのまま出す', () => {
+		expect(heights(VP9)).toEqual([2160]);
+	});
+});

@@ -1,4 +1,11 @@
-import type { DetectedMedia, DetectionSource, MediaType, MediaVariant } from '../shared/types';
+import type {
+	DetectedMedia,
+	DetectionSource,
+	MediaType,
+	MediaVariant,
+	TrackKind,
+	TrackSample,
+} from '../shared/types';
 import { err, ok, type Result } from '../shared/utils';
 import { isBlockedUrl } from './blocklist';
 import { detectMediaType, isBlobUrl, isFetchableUrl, isSupportedMediaType } from './media-type';
@@ -97,6 +104,7 @@ export function applyManifestAnalysis(
 		variants?: MediaVariant[];
 		drm?: boolean;
 		duration?: number;
+		trackSample?: TrackSample;
 		unsupportedReason?: string;
 	},
 ): DetectedMedia {
@@ -110,6 +118,7 @@ export function applyManifestAnalysis(
 		// DRM は安全側へ倒す。一度 true になったら戻さない
 		...((analysis.drm === true || media.drm === true) && { drm: true }),
 		...(analysis.duration !== undefined && { duration: analysis.duration }),
+		...(analysis.trackSample !== undefined && { trackSample: analysis.trackSample }),
 		...(analysis.unsupportedReason !== undefined && {
 			unsupportedReason: analysis.unsupportedReason,
 		}),
@@ -126,6 +135,27 @@ export function applyManifestAnalysis(
  */
 export function applyManifestFailure(media: DetectedMedia, reason: string): DetectedMedia {
 	return { ...media, unsupportedReason: reason };
+}
+
+/** 中身を調べた結果を反映する。調べる位置は用済みなので外す。 */
+export function applyTrackKind(media: DetectedMedia, trackKind: TrackKind): DetectedMedia {
+	const { trackSample: _probed, ...rest } = media;
+	return { ...rest, trackKind };
+}
+
+/**
+ * 映像と音声のどちらが入っているか。分からなければ undefined。
+ *
+ * MPD や Master の一覧から音声しか無いと分かる場合も含める。
+ */
+export function resolveTrackKind(media: DetectedMedia): TrackKind | undefined {
+	if (media.trackKind !== undefined) return media.trackKind;
+	if (media.type === 'audio') return 'audio-only';
+
+	const variants = media.variants ?? [];
+	return variants.length > 0 && variants.every((variant) => variant.audioOnly === true)
+		? 'audio-only'
+		: undefined;
 }
 
 /** 検出方式の優先度。大きいほど信頼できる情報とみなす。 */

@@ -6,9 +6,11 @@ import {
 	formatDuration,
 	formatHost,
 	formatMediaType,
+	formatPlaybackNote,
 	formatResolution,
 	formatSummary,
 	formatTitle,
+	formatTrackKind,
 	formatUrlForDisplay,
 } from './format';
 
@@ -163,5 +165,24 @@ describe('formatSummary', () => {
 
 	it('一部だけでも並べる', () => {
 		expect(formatSummary(media({ height: 720 }))).toBe('720p');
+	});
+});
+
+describe('formatTrackKind', () => {
+	it.each([
+		['audio-only', '音声のみ'],
+		['video-only', '音声なし'],
+		['muxed', undefined],
+		[undefined, undefined],
+	] as const)('%s は %s', (kind, expected) => {
+		expect(formatTrackKind(kind)).toBe(expected);
+	});
+});
+
+describe('formatPlaybackNote', () => {
+	it('VP9 にだけ注意書きを出す', () => {
+		expect(formatPlaybackNote('vp09.00.40.08')).toContain('QuickTime');
+		expect(formatPlaybackNote('avc1.640028')).toBeUndefined();
+		expect(formatPlaybackNote(undefined)).toBeUndefined();
 	});
 });

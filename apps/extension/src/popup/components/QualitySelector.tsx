@@ -1,5 +1,10 @@
 import { useId } from 'react';
-import { formatBitrate, formatBytes, formatResolution } from '../../media/format';
+import {
+	formatBitrate,
+	formatBytes,
+	formatPlaybackNote,
+	formatResolution,
+} from '../../media/format';
 import { variantKey } from '../../media/variant-selection';
 import type { MediaVariant } from '../../shared/types';
 
@@ -12,9 +17,12 @@ import type { MediaVariant } from '../../shared/types';
 
 function variantLabel(variant: MediaVariant): string {
 	const parts = [
-		formatResolution(variant.width, variant.height) ?? '解像度不明',
+		variant.audioOnly === true
+			? '音声のみ'
+			: (formatResolution(variant.width, variant.height) ?? '解像度不明'),
 		formatBitrate(variant.bandwidth),
 		formatBytes(variant.estimatedSize),
+		formatPlaybackNote(variant.videoCodec),
 	];
 	return parts.filter((part): part is string => part !== undefined).join('  ');
 }

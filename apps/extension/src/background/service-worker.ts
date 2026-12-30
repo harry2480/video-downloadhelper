@@ -14,6 +14,7 @@ import { createOffscreenHost } from './offscreen-host';
 import { broadcastDownloads, broadcastToPopups, registerPopupPort } from './popup-port';
 import { registerRequestDetector } from './request-detector';
 import { registerTabLifecycle } from './tab-manager';
+import { TrackProber } from './track-prober';
 
 /**
  * Background Service Worker のエントリ兼 Composition Root。
@@ -42,16 +43,17 @@ const registry = new MediaRegistry(repository, (tabId, media) => {
 	if (media.length === 0) {
 		// ページ遷移・タブ破棄。開き直したときに再解析できるよう抑止を解く
 		resolver.forgetTab(tabId);
+		prober.forgetTab(tabId);
 		return;
 	}
 
-	fireAndForget(
-		resolver.resolvePending(tabId, media, registry.currentGeneration(tabId)),
-		'マニフェストの解析',
-	);
+	const generation = registry.currentGeneration(tabId);
+	fireAndForget(resolver.resolvePending(tabId, media, generation), 'マニフェストの解析');
+	fireAndForget(prober.probePending(tabId, media, generation), '映像・音声の判定');
 });
 
 const resolver = new ManifestResolver(fetcher, registry);
+const prober = new TrackProber(fetcher, registry);
 const downloads = new DownloadManager(
 	downloader,
 	assembler,

@@ -1,0 +1,6 @@
+<!doctype html>
+<title>HLS without master</title>
+<script>
+// Master を検出できず、音声と映像のプレイリストだけが見えるページ
+fetch("/hls/av-audio.m3u8").then(() => fetch("/hls/av-video.m3u8"));
+</script>

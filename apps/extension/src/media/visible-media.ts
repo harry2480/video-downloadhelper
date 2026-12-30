@@ -1,4 +1,5 @@
 import type { DetectedMedia } from '../shared/types';
+import { resolveTrackKind } from './detected-media.model';
 import { toDedupeKey } from './url';
 
 /**
@@ -14,6 +15,8 @@ import { toDedupeKey } from './url';
  * 照合は重複判定と同じキーで行う。署名などのクエリが違う URL は別物として残す
  * （`toDedupeKey` を参照）。
  *
+ * 音声だけのものは後ろへ回す。動画のつもりで先頭の音声を保存しないため。
+ *
  * @param keepIds 隠さないメディアの id。保存の状態を持つものを渡す。
  *   隠すと進捗と「中止」の操作に辿り着けなくなる
  */
@@ -23,12 +26,18 @@ export function selectVisibleMedia(
 ): DetectedMedia[] {
 	const childKeys = collectChildPlaylistKeys(list);
 
-	return list.filter((media) => {
+	const visible = list.filter((media) => {
 		if (media.type !== 'hls') return true;
 		// 画質一覧を持つものは親。互いを指し合う Master があっても、両方は消さない
 		if (media.variants !== undefined) return true;
 		return !childKeys.has(media.dedupeKey) || keepIds.has(media.id);
 	});
+
+	const isAudioOnly = (media: DetectedMedia) => resolveTrackKind(media) === 'audio-only';
+	return [
+		...visible.filter((media) => !isAudioOnly(media)),
+		...visible.filter((media) => isAudioOnly(media)),
+	];
 }
 
 /** Master の画質一覧から辿れるプレイリスト（分離音声を含む）のキーを集める。 */

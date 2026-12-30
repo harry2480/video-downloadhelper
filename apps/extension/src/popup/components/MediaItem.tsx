@@ -1,9 +1,12 @@
 import { useId, useState } from 'react';
+import { resolveTrackKind } from '../../media/detected-media.model';
 import {
 	formatHost,
 	formatMediaType,
+	formatPlaybackNote,
 	formatSummary,
 	formatTitle,
+	formatTrackKind,
 	formatUnsupportedReason,
 	formatUrlForDisplay,
 } from '../../media/format';
@@ -43,6 +46,8 @@ export function MediaItem({ media, task, onDownload, onCancel, onRetry }: Props)
 	const host = formatHost(media.sourceUrl);
 	const summary = formatSummary(media);
 	const unsupportedReason = formatUnsupportedReason(media);
+	// 形式の欄が「音声」なら、同じことを二度書かない
+	const trackKind = media.type === 'audio' ? undefined : formatTrackKind(resolveTrackKind(media));
 
 	return (
 		<li className="border-border border-b px-4 py-3 last:border-b-0">
@@ -51,6 +56,7 @@ export function MediaItem({ media, task, onDownload, onCancel, onRetry }: Props)
 					<span className="min-w-0 flex-1 truncate font-medium text-sm" title={title}>
 						{title}
 					</span>
+					{trackKind !== undefined && <Badge tone="neutral">{trackKind}</Badge>}
 					<Badge tone={media.drm ? 'danger' : 'neutral'}>{formatMediaType(media.type)}</Badge>
 				</div>
 
@@ -66,6 +72,10 @@ export function MediaItem({ media, task, onDownload, onCancel, onRetry }: Props)
 					unsupportedReason === undefined && (
 						<p className="text-muted text-xs">画質を確認しています…</p>
 					)}
+
+				{variants.length === 1 && formatPlaybackNote(selectedVariant?.videoCodec) !== undefined && (
+					<p className="text-muted text-xs">{formatPlaybackNote(selectedVariant?.videoCodec)}</p>
+				)}
 
 				{variants.length > 1 && selectedVariant !== undefined && (
 					<QualitySelector

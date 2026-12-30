@@ -97,6 +97,10 @@ function createHarness(options: { autoResolve?: boolean } = {}) {
 			requested.push(url);
 			return respond(url);
 		},
+		async fetchRange() {
+			// このテストでは中身を調べない
+			return { ok: false };
+		},
 	};
 
 	const resolver = new ManifestResolver(fetcher, registry, () => time);

@@ -1,4 +1,4 @@
-import { findSeparateAudio } from '../media/dash/analysis';
+import { findSeparateAudio, listCandidates } from '../media/dash/analysis';
 import type { DashRepresentation, ParsedMpd } from '../media/dash/types';
 import { err, isHttpUrl, isPrivateHostUrl, ok, type Result } from '../shared/utils';
 import type { MediaContainer, PlannedSegment } from './download-plan';
@@ -96,7 +96,7 @@ export function planDashDownload(
 	const primary = video ?? audioSet;
 	if (primary === undefined) return err({ reason: NO_SEGMENTS });
 
-	const candidates = primary.representations;
+	const candidates = listCandidates(mpd);
 	let selected: DashRepresentation | undefined;
 
 	if (options.representationId === undefined) {

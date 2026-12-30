@@ -1,5 +1,10 @@
-import type { FetchTextResult, MediaFetcherPort } from '../shared/ports/media-fetcher.port';
-import { discardBody, readTextWithinLimit } from '../shared/stream';
+import type {
+	FetchRangeResult,
+	FetchTextResult,
+	MediaFetcherPort,
+} from '../shared/ports/media-fetcher.port';
+import { discardBody, readHead, readTextWithinLimit } from '../shared/stream';
+import { isHttpUrl, isPrivateHostUrl } from '../shared/utils';
 
 /**
  * マニフェスト再フェッチの実装。
@@ -21,6 +26,9 @@ const MAX_MANIFEST_BYTES = 64 * 1024 * 1024;
 
 /** 応答が返らないまま待ち続けないための上限。 */
 const TIMEOUT_MS = 60_000;
+
+/** 中身を調べるだけの取得は短く切る。遅くても保存には影響しない。 */
+const RANGE_TIMEOUT_MS = 15_000;
 
 /** テストでは fetch を差し替える。 */
 export function createMediaFetcher(fetchImpl: typeof fetch = fetch): MediaFetcherPort {
@@ -52,6 +60,34 @@ export function createMediaFetcher(fetchImpl: typeof fetch = fetch): MediaFetche
 			} catch {
 				// タイムアウト・DNS・CORS 等。理由の細分化はユーザーへの表示に寄与しない
 				return { ok: false, reason: 'network' };
+			}
+		},
+
+		async fetchRange(url, { offset, length, allowPrivateHosts }): Promise<FetchRangeResult> {
+			// 宛先はマニフェスト由来のことがある。公開ページから LAN を叩かせない
+			const isAllowed = (target: string) =>
+				isHttpUrl(target) && (allowPrivateHosts || !isPrivateHostUrl(target));
+			if (!isAllowed(url)) return { ok: false };
+
+			try {
+				const response = await fetchImpl(url, {
+					credentials: 'include',
+					redirect: 'follow',
+					headers: { Range: `bytes=${offset}-${offset + length - 1}` },
+					signal: AbortSignal.timeout(RANGE_TIMEOUT_MS),
+				});
+
+				const redirectedOutside = response.url !== '' && !isAllowed(response.url);
+				// 範囲指定を無視された場合、先頭から読むなら使えるが途中からは使えない
+				const isUsable = response.status === 206 || (response.status === 200 && offset === 0);
+				if (redirectedOutside || !isUsable) {
+					await discardBody(response.body);
+					return { ok: false };
+				}
+
+				return { ok: true, bytes: await readHead(response.body, length) };
+			} catch {
+				return { ok: false };
 			}
 		},
 	};

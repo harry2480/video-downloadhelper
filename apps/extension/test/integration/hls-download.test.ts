@@ -132,6 +132,29 @@ describe('HLS の保存', () => {
 			await saved.close();
 		}
 	}, 90_000);
+	it('H.265 の映像を、標準プレイヤーで映るタグで保存する', async () => {
+		// hev1 のままだと QuickTime で映像が出ず、音だけが鳴る
+		const saved = await downloadFrom('media-hls-hevc.html');
+		try {
+			const tags = execFileSync(
+				'ffprobe',
+				[
+					'-v',
+					'error',
+					'-show_entries',
+					'stream=codec_tag_string',
+					'-of',
+					'csv=p=0',
+					saved.filename,
+				],
+				{ encoding: 'utf8' },
+			);
+			expect(tags.trim().split('\n').sort()).toEqual(['hvc1', 'mp4a']);
+		} finally {
+			await saved.close();
+		}
+	}, 90_000);
+
 	it('セグメントを連結した 1 本のファイルが生成される', async () => {
 		const saved = await downloadFrom('media-hls.html');
 
