@@ -100,3 +100,21 @@ describe('selectVisibleMedia', () => {
 		expect(selectVisibleMedia([master, hls('720.m3u8')])).toEqual([master]);
 	});
 });
+
+describe('音声だけのものの並び', () => {
+	it('後ろへ回し、それ以外の順は変えない', () => {
+		const audio = hls('a.m3u8', { trackKind: 'audio-only' });
+		const file = hls('b.m4a', { type: 'audio' });
+		const mpd = hls('c.mpd', { type: 'dash', variants: [variant('c', { audioOnly: true })] });
+		const video = hls('d.m3u8', { trackKind: 'video-only' });
+		const unknown = hls('e.m3u8');
+
+		expect(selectVisibleMedia([audio, file, mpd, video, unknown])).toEqual([
+			video,
+			unknown,
+			audio,
+			file,
+			mpd,
+		]);
+	});
+});

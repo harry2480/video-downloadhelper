@@ -1,4 +1,5 @@
-import type { DetectedMedia, MediaType } from '../shared/types';
+import type { DetectedMedia, MediaType, TrackKind } from '../shared/types';
+import { hasLimitedPlayback } from './codecs';
 import { maskSensitiveParams } from './url';
 
 /**
@@ -77,6 +78,18 @@ const TYPE_LABELS: Record<MediaType, string> = {
 
 export function formatMediaType(type: MediaType): string {
 	return TYPE_LABELS[type];
+}
+
+/** 片方しか入っていないことの表示。両方ある・分からない場合は出さない。 */
+export function formatTrackKind(kind: TrackKind | undefined): string | undefined {
+	if (kind === 'audio-only') return '音声のみ';
+	if (kind === 'video-only') return '音声なし';
+	return undefined;
+}
+
+/** 標準プレイヤーで映像が出ない形式の注意書き。 */
+export function formatPlaybackNote(videoCodec: string | undefined): string | undefined {
+	return hasLimitedPlayback(videoCodec) ? 'QuickTime では映像が出ません' : undefined;
 }
 
 /** 一覧に出す見出し。動画のタイトルがなければページタイトル、それもなければ URL。 */

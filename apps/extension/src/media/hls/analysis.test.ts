@@ -254,3 +254,58 @@ describe('withEstimatedSizes', () => {
 		expect(variants[0]).not.toHaveProperty('estimatedSize');
 	});
 });
+
+describe('既定の画質', () => {
+	const analyze = (content: string) => unwrap(analyzeHlsManifest(content, BASE_URL));
+
+	it('音声だけの Variant は最後に置き、分離音声を付けない', () => {
+		const { variants } = analyze(`#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="ja",URI="audio.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=9000000,CODECS="mp4a.40.2",AUDIO="a"
+audio.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,CODECS="avc1.64001f,mp4a.40.2",AUDIO="a"
+video.m3u8`);
+
+		expect(variants?.map((variant) => variant.audioOnly)).toEqual([undefined, true]);
+		expect(variants?.[0]?.audioUrl).toBeDefined();
+		expect(variants?.[1]?.audioUrl).toBeUndefined();
+	});
+
+	it('VP9 は画質が高くても H.264 より後ろに置く', () => {
+		const { variants } = analyze(`#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=9000000,RESOLUTION=3840x2160,CODECS="vp09.00.50.08,mp4a.40.2"
+vp9.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2"
+avc.m3u8`);
+
+		expect(variants?.map((variant) => variant.height)).toEqual([1080, 2160]);
+	});
+});
+
+describe('中身を調べる位置', () => {
+	const sample = (...lines: string[]) =>
+		unwrap(
+			analyzeHlsManifest(
+				['#EXTM3U', '#EXT-X-TARGETDURATION:10', ...lines, '#EXT-X-ENDLIST'].join('\n'),
+				BASE_URL,
+			),
+		).trackSample;
+
+	it('最初のセグメントを指す', () => {
+		expect(sample('#EXTINF:10,', 'a.ts', '#EXTINF:10,', 'b.ts')).toEqual({
+			url: 'https://cdn.example.com/hls/a.ts',
+		});
+	});
+
+	it('初期化セグメントがあればそちらを、範囲の開始位置ごと指す', () => {
+		expect(sample('#EXT-X-MAP:URI="all.mp4",BYTERANGE="800@100"', '#EXTINF:10,', 'a.m4s')).toEqual({
+			url: 'https://cdn.example.com/hls/all.mp4',
+			offset: 100,
+		});
+	});
+
+	it('暗号化されたもの・取得できない URL は調べない', () => {
+		expect(sample('#EXT-X-KEY:METHOD=AES-128,URI="k"', '#EXTINF:10,', 'a.ts')).toBeUndefined();
+		expect(sample('#EXTINF:10,', 'file:///etc/passwd')).toBeUndefined();
+	});
+});

@@ -257,3 +257,68 @@ describe('fetchText', () => {
 		});
 	});
 });
+
+describe('fetchRange', () => {
+	const OPTIONS = { offset: 0, length: 100, allowPrivateHosts: false };
+	const URL_A = 'https://cdn.example.com/a.ts';
+
+	it('範囲を指定して取得する', async () => {
+		let range: string | null = null;
+		const fetcher = createMediaFetcher(async (_, init) => {
+			range = new Headers(init?.headers).get('range');
+			return streamedResponse(new Uint8Array([1, 2, 3]), { status: 206 });
+		});
+
+		const result = await fetcher.fetchRange(URL_A, { ...OPTIONS, offset: 50 });
+
+		expect(range).toBe('bytes=50-149');
+		expect(result).toEqual({ ok: true, bytes: new Uint8Array([1, 2, 3]) });
+	});
+
+	it('範囲指定を無視されても、必要な長さで打ち切る', async () => {
+		const { response, wasCancelled } = cancellableResponse({});
+		const result = await createMediaFetcher(async () => response).fetchRange(URL_A, OPTIONS);
+
+		expect(result.ok && result.bytes.byteLength).toBe(100);
+		expect(wasCancelled()).toBe(true);
+	});
+
+	it('途中からの取得で範囲指定を無視されたら使わない', async () => {
+		const { response, wasCancelled } = cancellableResponse({});
+		const fetcher = createMediaFetcher(async () => response);
+
+		expect(await fetcher.fetchRange(URL_A, { ...OPTIONS, offset: 1 })).toEqual({ ok: false });
+		expect(wasCancelled()).toBe(true);
+	});
+
+	it('HTTP エラーと通信の失敗を返す', async () => {
+		const forbidden = createMediaFetcher(async () => cancellableResponse({ status: 403 }).response);
+		const offline = createMediaFetcher(async () => {
+			throw new Error('offline');
+		});
+
+		expect(await forbidden.fetchRange(URL_A, OPTIONS)).toEqual({ ok: false });
+		expect(await offline.fetchRange(URL_A, OPTIONS)).toEqual({ ok: false });
+	});
+
+	it('公開ページからプライベートネットワークを叩かない', async () => {
+		let calls = 0;
+		const fetcher = createMediaFetcher(async () => {
+			calls += 1;
+			return streamedResponse(new Uint8Array([1]), { status: 206 });
+		});
+		const url = 'http://192.168.0.1/a.ts';
+
+		expect(await fetcher.fetchRange(url, OPTIONS)).toEqual({ ok: false });
+		expect(calls).toBe(0);
+		expect((await fetcher.fetchRange(url, { ...OPTIONS, allowPrivateHosts: true })).ok).toBe(true);
+	});
+
+	it('転送先がプライベートなら本文を使わない', async () => {
+		const response = streamedResponse(new Uint8Array([1]), { status: 206 });
+		Object.defineProperty(response, 'url', { value: 'http://127.0.0.1/a.ts' });
+
+		const result = await createMediaFetcher(async () => response).fetchRange(URL_A, OPTIONS);
+		expect(result).toEqual({ ok: false });
+	});
+});

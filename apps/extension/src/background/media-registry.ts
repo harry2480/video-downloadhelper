@@ -110,7 +110,7 @@ export class MediaRegistry {
 		generation: number,
 		analysis: Parameters<typeof applyManifestAnalysis>[1],
 	): Promise<void> {
-		await this.mutate(tabId, dedupeKey, generation, (media) =>
+		await this.update(tabId, dedupeKey, generation, (media) =>
 			applyManifestAnalysis(media, analysis),
 		);
 	}
@@ -126,7 +126,7 @@ export class MediaRegistry {
 		generation: number,
 		reason: string,
 	): Promise<void> {
-		await this.mutate(tabId, dedupeKey, generation, (media) => applyManifestFailure(media, reason));
+		await this.update(tabId, dedupeKey, generation, (media) => applyManifestFailure(media, reason));
 	}
 
 	/**
@@ -134,7 +134,7 @@ export class MediaRegistry {
 	 *
 	 * 世代はキューへ入る前と保存の直前の 2 回突き合わせる。順番待ちの間にも遷移し得るため。
 	 */
-	private async mutate(
+	async update(
 		tabId: number,
 		dedupeKey: string,
 		generation: number,

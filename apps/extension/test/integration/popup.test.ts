@@ -107,6 +107,33 @@ describe('HLS の画質別プレイリスト', () => {
 	});
 });
 
+describe('音声と映像のプレイリストだけが見えるページ', () => {
+	it('音声だけの項目に印を付け、後ろへ回す', async () => {
+		const contentPage = await harness.context.newPage();
+		await contentPage.goto(`${harness.server.origin}/media-hls-orphans.html`);
+		const tabId = await resolveTabId(harness, 'media-hls-orphans.html');
+
+		// 音声が先に検出される。並びが検出順のままではないことを確かめる
+		await waitFor(
+			() => readStoredMedia(harness, tabId),
+			(media) => media?.map((item) => item.trackKind).join() === 'audio-only,video-only',
+			{ label: '中身の判定', diagnose: () => snapshot(harness) },
+		);
+
+		const popup = await openPopup();
+		await contentPage.bringToFront();
+		await popup.reload();
+
+		const items = popup.getByRole('listitem');
+		await expect.poll(() => items.count(), { timeout: 15_000 }).toBe(2);
+		expect(await items.nth(0).getByText('音声なし', { exact: true }).count()).toBe(1);
+		expect(await items.nth(1).getByText('音声のみ', { exact: true }).count()).toBe(1);
+
+		await popup.close();
+		await contentPage.close();
+	});
+});
+
 describe('更新ボタン', () => {
 	it('押しても状態が壊れない', async () => {
 		const contentPage = await harness.context.newPage();

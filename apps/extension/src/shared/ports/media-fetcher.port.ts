@@ -19,7 +19,20 @@ type FetchTextFailure =
 
 export type FetchTextResult = { ok: true; text: string } | ({ ok: false } & FetchTextFailure);
 
+type FetchRangeOptions = {
+	/** 読み始める位置（バイト） */
+	offset: number;
+	/** 読む長さの上限（バイト） */
+	length: number;
+	/** プライベートネットワーク宛を許すか。検出元自体がプライベートな場合のみ真にする */
+	allowPrivateHosts: boolean;
+};
+
+export type FetchRangeResult = { ok: true; bytes: Uint8Array } | { ok: false };
+
 export type MediaFetcherPort = {
 	/** テキストとして取得する。マニフェストの取得にのみ使う */
 	fetchText: (url: string) => Promise<FetchTextResult>;
+	/** 一部分だけをバイト列で取得する。中身の種類を調べるために使う */
+	fetchRange: (url: string, options: FetchRangeOptions) => Promise<FetchRangeResult>;
 };

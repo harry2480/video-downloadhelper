@@ -82,6 +82,34 @@ export async function readTextWithinLimit(
 }
 
 /**
+ * 本文の先頭だけをバイト列として読む。残りは受け取らずに打ち切る。
+ *
+ * 範囲指定を無視して全体を返すサーバーがある。上限を超えても失敗にはせず、
+ * 必要なぶんだけを使う。
+ */
+export async function readHead(
+	body: ReadableStream<Uint8Array> | null,
+	length: number,
+): Promise<Uint8Array> {
+	const head = new Uint8Array(length);
+	if (body === null) return head.subarray(0, 0);
+
+	const reader = body.getReader();
+	let filled = 0;
+	while (filled < length) {
+		const result = await reader.read();
+		if (result.done) return head.subarray(0, filled);
+
+		const part = result.value.subarray(0, length - filled);
+		head.set(part, filled);
+		filled += part.byteLength;
+	}
+
+	await cancelQuietly(() => reader.cancel());
+	return head;
+}
+
+/**
  * 上限を超えない範囲で本文をバイト列として読む。
  *
  * **`response.arrayBuffer()` を使わないこと。** Content-Length を返さない応答では

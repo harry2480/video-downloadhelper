@@ -529,3 +529,30 @@ describe('planDashDownload', () => {
 		expect(plan.value.totalDuration).toBe(0);
 	});
 });
+
+describe('VP9 と H.264 で組が分かれている MPD', () => {
+	it('一覧に加えた H.264 の画質を保存できる', () => {
+		const plan = planDashDownload(
+			mpd({
+				adaptationSets: [
+					videoSet({ representations: [representation({ id: 'vp9', codecs: ['vp09.00.40.08'] })] }),
+					videoSet({
+						representations: [
+							representation({
+								id: 'avc',
+								codecs: ['avc1.640028'],
+								initSegment: { uri: 'https://cdn.example.com/dash/avc-init.mp4' },
+							}),
+						],
+					}),
+				],
+			}),
+			{ representationId: 'avc' },
+		);
+
+		expect(plan).toMatchObject({
+			ok: true,
+			value: { segments: [{ url: 'https://cdn.example.com/dash/avc-init.mp4' }, {}, {}] },
+		});
+	});
+});

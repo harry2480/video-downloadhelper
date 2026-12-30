@@ -13,6 +13,18 @@ export type MediaType = 'direct' | 'hls' | 'dash' | 'audio' | 'unknown';
 
 export type DetectionSource = 'network' | 'video-element' | 'audio-element' | 'manifest';
 
+/** ファイルに入っている系統。中身を調べて分かった場合だけ付ける。 */
+export type TrackKind = 'muxed' | 'video-only' | 'audio-only';
+
+/**
+ * 中身を調べるために読む位置（HLS の初期化セグメント、または最初のセグメント）。
+ */
+export type TrackSample = {
+	url: string;
+	/** ファイルの一部を指す場合の開始位置（バイト） */
+	offset?: number;
+};
+
 /** HLS / DASH で選択可能な品質のひとつ。 */
 export type MediaVariant = {
 	id: string;
@@ -112,6 +124,12 @@ export type DetectedMedia = {
 	manifestResolved?: boolean;
 
 	variants?: MediaVariant[];
+
+	/** 映像と音声のどちらが入っているか。調べていない・判断できない場合は付けない */
+	trackKind?: TrackKind;
+
+	/** 中身をまだ調べていない HLS の、調べる位置。結果が出たら外す */
+	trackSample?: TrackSample;
 
 	/** 検出時刻（epoch ms）。一覧の並び順に使う */
 	detectedAt: number;
