@@ -304,7 +304,7 @@ describe('start', () => {
 				taskId: 'task-1',
 				manifestUrl: HLS_URL,
 				format: 'hls',
-				maxBytes: 2 * 1024 * 1024 * 1024,
+				maxBytes: 64 * 1024 * 1024 * 1024,
 				allowPrivateHosts: false,
 			},
 		]);
@@ -355,7 +355,7 @@ describe('start', () => {
 	});
 
 	it('推定サイズが上限を超えるなら取りかからない', async () => {
-		// 組み立ては全体をメモリへ載せる。始めてから落ちるより先に伝える
+		// 桁違いの推定値は壊れたマニフェスト。始めてから落ちるより先に伝える
 		const harness = createHarness();
 		const media = await harness.detectHls();
 		await harness.enrich(media.dedupeKey, {
@@ -363,7 +363,7 @@ describe('start', () => {
 				{
 					id: 'v0',
 					url: 'https://cdn.example.com/1080/index.m3u8',
-					estimatedSize: 3 * 1024 * 1024 * 1024,
+					estimatedSize: 128 * 1024 * 1024 * 1024,
 				},
 			],
 		});
@@ -373,14 +373,14 @@ describe('start', () => {
 			variantKey: variantKey({
 				id: 'v0',
 				url: 'https://cdn.example.com/1080/index.m3u8',
-				estimatedSize: 3 * 1024 * 1024 * 1024,
+				estimatedSize: 128 * 1024 * 1024 * 1024,
 			}),
 		});
 
 		expect(harness.jobs).toHaveLength(0);
 		expect(harness.tasks[0]).toMatchObject({
 			status: 'failed',
-			error: expect.stringContaining('2GB'),
+			error: expect.stringContaining('上限'),
 		});
 	});
 
@@ -500,7 +500,7 @@ describe('進捗の取り込み', () => {
 		await harness.manager.start(TAB_ID, { mediaId: media.id });
 		harness.strandTask();
 
-		harness.advance(60_000);
+		harness.advance(5 * 60_000);
 		await harness.manager.refresh();
 
 		expect(harness.tasks[0]?.status).toBe('failed');
@@ -797,7 +797,7 @@ describe('タブ単位の扱い', () => {
 		const OTHER_TAB = 2;
 		const harness = createHarness();
 		harness.seedTasks(
-			Array.from({ length: 100 }, (_, index) => ({
+			Array.from({ length: 1_000 }, (_, index) => ({
 				id: `old-${index}`,
 				mediaId: `2:https://cdn.example.com/${index}.mp4`,
 				tabId: OTHER_TAB,
@@ -811,7 +811,7 @@ describe('タブ単位の扱い', () => {
 		const media = await harness.detect(MP4_URL);
 		await harness.manager.start(TAB_ID, { mediaId: media.id });
 
-		expect(harness.tasks).toHaveLength(100);
+		expect(harness.tasks).toHaveLength(1_000);
 		expect(harness.broadcasts.map((entry) => entry.tabId)).toContain(OTHER_TAB);
 	});
 

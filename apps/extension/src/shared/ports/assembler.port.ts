@@ -11,6 +11,8 @@ export type AssemblyJob = {
 	taskId: string;
 	/** HLS の Media Playlist、または DASH の MPD の絶対 URL */
 	manifestUrl: string;
+	/** HLS の分離音声プレイリスト */
+	audioManifestUrl?: string;
 	/** マニフェストの種類。組み立て側の解析を分ける */
 	format: 'hls' | 'dash';
 	/**

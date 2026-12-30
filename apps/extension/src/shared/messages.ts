@@ -57,6 +57,8 @@ export type BackgroundToOffscreen =
 			taskId: string;
 			/** HLS の Media Playlist、または DASH の MPD の絶対 URL */
 			manifestUrl: string;
+			/** HLS の分離音声 Media Playlist の絶対 URL */
+			audioManifestUrl?: string;
 			format: 'hls' | 'dash';
 			/** DASH で保存する Representation の id */
 			representationId?: string;
@@ -97,9 +99,9 @@ export type OffscreenToBackground =
 export const POPUP_PORT_NAME = 'popup';
 
 /** 1 メッセージで受け付ける有効な候補数の上限。異常なページからの大量送信を防ぐ。 */
-const MAX_CANDIDATES = 50;
+const MAX_CANDIDATES = 500;
 /** 検証のために走査する要素数の上限。巨大な配列を渡された場合の負荷を抑える。 */
-const MAX_SCANNED_CANDIDATES = 500;
+const MAX_SCANNED_CANDIDATES = 5_000;
 const MAX_URL_LENGTH = 4_096;
 /** ID 類の長さ上限。dedupeKey を含む mediaId は URL 相当の長さになる。 */
 const MAX_ID_LENGTH = 4_096;
@@ -304,10 +306,17 @@ export function parseAssemblyCommand(raw: unknown): BackgroundToOffscreen | unde
 			if (representationId === undefined) return undefined;
 		}
 
+		let audioManifestUrl: string | undefined;
+		if (raw.audioManifestUrl !== undefined) {
+			audioManifestUrl = parseId(raw.audioManifestUrl);
+			if (audioManifestUrl === undefined || !isHttpUrl(audioManifestUrl)) return undefined;
+		}
+
 		return {
 			kind: 'assemble',
 			taskId,
 			manifestUrl,
+			...(audioManifestUrl !== undefined && { audioManifestUrl }),
 			format: raw.format,
 			...(representationId !== undefined && { representationId }),
 			maxBytes,

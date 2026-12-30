@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { popupUrl } from '../e2e/fixtures';
 import {
 	type Harness,
+	readStoredMedia,
 	resolveTabId,
 	snapshot,
 	startHarness,
@@ -68,6 +69,38 @@ describe('検出結果の表示', () => {
 		await expect
 			.poll(() => popup.getByText(/見つかりませんでした/).isVisible(), { timeout: 15_000 })
 			.toBe(true);
+
+		await popup.close();
+		await contentPage.close();
+	});
+});
+
+describe('HLS の画質別プレイリスト', () => {
+	it('Master と一緒に読み込まれても 1 件として数える', async () => {
+		const contentPage = await harness.context.newPage();
+		await contentPage.goto(`${harness.server.origin}/media-hls-children.html`);
+		const tabId = await resolveTabId(harness, 'media-hls-children.html');
+
+		// 3 件とも検出され、Master の解析まで済んでいることを先に確かめる。
+		// 確かめないと、検出が遅れているだけで 1 件に見えても通ってしまう
+		await waitFor(
+			() => readStoredMedia(harness, tabId),
+			(media) => media?.length === 3 && media.some((item) => item.variants?.length === 2),
+			{ label: 'Master と子の検出', diagnose: () => snapshot(harness) },
+		);
+
+		const popup = await openPopup();
+		await contentPage.bringToFront();
+		await popup.reload();
+
+		await expect
+			.poll(() => popup.getByText('1 件', { exact: true }).count(), { timeout: 15_000 })
+			.toBe(1);
+		expect(await popup.getByRole('listitem').count()).toBe(1);
+		expect(await popup.getByRole('radio').count()).toBe(2);
+
+		const badge = await popup.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId);
+		expect(badge).toBe('1');
 
 		await popup.close();
 		await contentPage.close();

@@ -27,15 +27,17 @@ const UNSAFE_KEY = '取得できない URL の鍵が指定されています';
 const TOO_MANY_SEGMENTS = 'セグメントが多すぎます';
 const TOO_MANY_KEYS = '鍵の種類が多すぎます';
 const NO_INIT_SEGMENT = '初期化セグメントが見つからないため保存できません';
+const SEPARATE_AUDIO = '分離音声を結合できる環境がありません';
 
 /**
  * 扱うセグメント数の上限。
  *
  * プレイリストの中身はページ側が決められる。上限がないと、1 回の保存操作で
  * いくらでもリクエストを出させられる（要件定義 12 章）。
- * 10 秒セグメントなら 20,000 本で 55 時間ぶん。VOD の実用範囲を十分に超える。
+ * **実用上の目安ではなく、壊れた・悪意あるプレイリストを弾くための桁の歯止め。**
+ * 2 秒セグメントなら 200,000 本で 110 時間ぶん。長尺 VOD でも届かない。
  */
-const MAX_SEGMENTS = 20_000;
+const MAX_SEGMENTS = 200_000;
 
 /**
  * 取得する鍵の種類の上限。
@@ -44,12 +46,14 @@ const MAX_SEGMENTS = 20_000;
  * 取らないが、全部違えば重複排除が効かず、セグメント数と同じだけ
  * リクエストが出る。正常なローテーションでも数十に収まる。
  */
-const MAX_KEY_URLS = 256;
+const MAX_KEY_URLS = 8_192;
 
 /** 計画の全体。offscreen が受け取って取得と結合に使う。 */
 type HlsDownloadPlan = {
 	/** 取得する順に並んだ単位。fMP4 の初期化セグメントは先頭 */
 	segments: PlannedSegment[];
+	/** 音声が別プレイリストの場合の取得計画 */
+	audioSegments?: PlannedSegment[];
 	/** 秒。進捗の表示や推定に使う */
 	totalDuration: number;
 	container: MediaContainer;
@@ -65,6 +69,10 @@ type PlanOptions = {
 	 * 判断の材料はページが差し替えられない値（webRequest で観測した URL）に置く。
 	 */
 	allowPrivateHosts?: boolean;
+	/** Master から選ばれた分離音声の Media Playlist */
+	audioPlaylist?: ParsedMediaPlaylist;
+	/** 音声と映像を ffmpeg で結合できるか */
+	canMux?: boolean;
 };
 
 /** Media Playlist から保存計画を組み立てる。 */
@@ -72,6 +80,26 @@ export function planHlsDownload(
 	playlist: ParsedMediaPlaylist,
 	options: PlanOptions = {},
 ): Result<HlsDownloadPlan, HlsDownloadRejection> {
+	const video = planMediaPlaylist(playlist, options);
+	if (!video.ok) return video;
+	if (options.audioPlaylist === undefined)
+		return ok({ ...video.value, totalDuration: playlist.totalDuration });
+	if (options.canMux !== true) return err({ reason: SEPARATE_AUDIO });
+
+	const audio = planMediaPlaylist(options.audioPlaylist, options);
+	if (!audio.ok) return audio;
+	return ok({
+		segments: video.value.segments,
+		audioSegments: audio.value.segments,
+		totalDuration: playlist.totalDuration,
+		container: 'mp4',
+	});
+}
+
+function planMediaPlaylist(
+	playlist: ParsedMediaPlaylist,
+	options: PlanOptions,
+): Result<{ segments: PlannedSegment[]; container: MediaContainer }, HlsDownloadRejection> {
 	if (playlist.encryption.method === 'drm') return err({ reason: DRM });
 	if (playlist.isLive) return err({ reason: LIVE });
 	if (playlist.segments.length === 0) return err({ reason: NO_SEGMENTS });
@@ -137,7 +165,6 @@ export function planHlsDownload(
 
 	return ok({
 		segments,
-		totalDuration: playlist.totalDuration,
 		// #EXT-X-MAP があれば fMP4。初期化セグメントと結合して mp4 になる
 		container: sawInit ? 'mp4' : 'ts',
 	});

@@ -1,3 +1,4 @@
+import { selectVisibleMedia } from '../media/visible-media';
 import { MediaList } from './components/MediaList';
 import { type Status, StatusMessage } from './components/StatusMessage';
 import { Button } from './components/ui/Button';
@@ -11,8 +12,11 @@ import { type PortFactory, usePopupPort } from './hooks/use-popup-port';
  */
 export function App({ portFactory }: { portFactory?: PortFactory }) {
 	const port = usePopupPort(portFactory);
-	const { media, isLoading, isBlocked, rescan } = useMediaList(port);
+	const { media: detected, isLoading, isBlocked, rescan } = useMediaList(port);
 	const { tasksByMedia, start, cancel, retry } = useDownloads(port);
+
+	// 保存の状態を持つものは隠さない。進捗と「中止」に辿り着けなくなるため
+	const media = selectVisibleMedia(detected, new Set(tasksByMedia.keys()));
 
 	const status: Status | undefined = isBlocked
 		? 'blocked'

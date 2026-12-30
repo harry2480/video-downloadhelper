@@ -1,3 +1,4 @@
+import { selectVisibleMedia } from '../media/visible-media';
 import { parseOffscreenMessage } from '../shared/messages';
 import { createDetectedMediaRepository } from '../shared/storage/detected-media.repository';
 import { createDownloadTaskRepository } from '../shared/storage/download-task.repository';
@@ -34,7 +35,8 @@ const downloadTasks = createDownloadTaskRepository();
 // ManifestResolver は registry を必要とし、registry の通知は resolver を呼ぶ。
 // コールバックは両方の生成後にしか実行されないため、クロージャ経由で参照してよい
 const registry = new MediaRegistry(repository, (tabId, media) => {
-	void updateBadge(tabId, media.length);
+	// 件数はポップアップの一覧と揃える。画質別のプレイリストまで数えない
+	void updateBadge(tabId, selectVisibleMedia(media).length);
 	broadcastToPopups(tabId, media);
 
 	if (media.length === 0) {

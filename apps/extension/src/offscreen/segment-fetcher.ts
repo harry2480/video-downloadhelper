@@ -16,14 +16,27 @@ import { err, isHttpUrl, isPrivateHostUrl, ok } from '../shared/utils';
  * 連れて行かれる。最終 URL が方針から外れていれば結果を捨てる。
  */
 
-/** 1 セグメントの上限。TS セグメントは通常 10 秒で数 MB に収まる。 */
-const MAX_SEGMENT_BYTES = 64 * 1024 * 1024;
+/**
+ * 1 セグメントの上限。
+ *
+ * **1 本ぶんはメモリに載る。** 逐次書き込みにしても、復号と検証のために
+ * セグメント単位では一度メモリへ置く必要があるため、ここは残る。
+ * TS セグメントは通常 10 秒で数 MB。1GB あれば取りこぼさない。
+ * 1 本で全体を成す DASH の SegmentBase は `PlannedSegment.maxBytes` で
+ * 個別に緩める（`processor/download-plan.ts`）。
+ */
+const MAX_SEGMENT_BYTES = 1024 * 1024 * 1024;
 
 /** マニフェストとして妥当な上限。Background 側の再フェッチと揃える。 */
-const MAX_MANIFEST_BYTES = 5 * 1024 * 1024;
+const MAX_MANIFEST_BYTES = 64 * 1024 * 1024;
 
-/** 応答が返らないまま待ち続けないための上限。 */
-const TIMEOUT_MS = 30_000;
+/**
+ * 応答が返らないまま待ち続けないための上限。
+ *
+ * **本文を読み終えるまでが対象。** 1 本で数 GB になる SegmentBase を
+ * 細い回線で取ると分単位で掛かる。短く切ると、動く構成を失敗にしてしまう。
+ */
+const TIMEOUT_MS = 30 * 60_000;
 
 type OffscreenFetcher = SegmentFetcherPort & {
 	/** マニフェストの取得。Media Playlist を読むために使う */

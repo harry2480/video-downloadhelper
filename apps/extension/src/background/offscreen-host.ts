@@ -85,6 +85,7 @@ export function createOffscreenHost(): AssemblerPort {
 				kind: 'assemble',
 				taskId: job.taskId,
 				manifestUrl: job.manifestUrl,
+				...(job.audioManifestUrl !== undefined && { audioManifestUrl: job.audioManifestUrl }),
 				format: job.format,
 				...(job.representationId !== undefined && { representationId: job.representationId }),
 				maxBytes: job.maxBytes,

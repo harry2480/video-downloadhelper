@@ -126,13 +126,13 @@ describe('parseContentMessage', () => {
 	});
 
 	describe('件数の上限', () => {
-		it('有効な候補を 50 件までに絞る', () => {
-			const many = Array.from({ length: 500 }, (_, index) => ({
+		it('有効な候補を 500 件までに絞る', () => {
+			const many = Array.from({ length: 5_000 }, (_, index) => ({
 				...VALID,
 				sourceUrl: `https://cdn.example.com/${index}.mp4`,
 			}));
 
-			expect(parseContentMessage(message(many))?.candidates).toHaveLength(50);
+			expect(parseContentMessage(message(many))?.candidates).toHaveLength(500);
 		});
 
 		it('無効な候補が先頭に並んでも有効な候補を押し出さない', () => {
@@ -423,6 +423,19 @@ describe('parseAssemblyCommand', () => {
 		});
 
 		expect(parsed).toMatchObject({ allowPrivateHosts: true });
+	});
+
+	it('HLS の分離音声マニフェスト URL を通す', () => {
+		expect(
+			parseAssemblyCommand({
+				kind: 'assemble',
+				taskId: 't1',
+				manifestUrl: 'https://cdn.example.com/video.m3u8',
+				format: 'hls',
+				audioManifestUrl: 'https://cdn.example.com/audio.m3u8',
+				maxBytes: 100,
+			}),
+		).toMatchObject({ audioManifestUrl: 'https://cdn.example.com/audio.m3u8' });
 	});
 
 	it('組み立て結果はオブジェクト URL に限る', () => {
