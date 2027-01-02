@@ -19,7 +19,11 @@ type FetchTextFailure =
 
 export type FetchTextResult = { ok: true; text: string } | ({ ok: false } & FetchTextFailure);
 
+/** ページが送っていた Referer と、そのときの宛先。同じものを付けて取得する */
+type ObservedReferrer = { referrer: string; sourceUrl: string };
+
 type FetchRangeOptions = {
+	observedReferrer?: ObservedReferrer;
 	/** 読み始める位置（バイト） */
 	offset: number;
 	/** 読む長さの上限（バイト） */
@@ -32,7 +36,7 @@ export type FetchRangeResult = { ok: true; bytes: Uint8Array } | { ok: false };
 
 export type MediaFetcherPort = {
 	/** テキストとして取得する。マニフェストの取得にのみ使う */
-	fetchText: (url: string) => Promise<FetchTextResult>;
+	fetchText: (url: string, observedReferrer?: ObservedReferrer) => Promise<FetchTextResult>;
 	/** 一部分だけをバイト列で取得する。中身の種類を調べるために使う */
 	fetchRange: (url: string, options: FetchRangeOptions) => Promise<FetchRangeResult>;
 };

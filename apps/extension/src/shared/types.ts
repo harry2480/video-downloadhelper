@@ -109,6 +109,9 @@ export type DetectedMedia = {
 	/** bytes */
 	estimatedSize?: number;
 
+	/** ページがこのメディアを読み込んだときに送っていた Referer。無ければ送っていない */
+	referrer?: string;
+
 	detectedBy: DetectionSource;
 
 	/** DRM 保護の候補と判定されたか。true の場合ダウンロード操作を提供しない */
@@ -179,6 +182,9 @@ export type DownloadTask = {
 	audioVariantKey?: string;
 
 	tabId: number;
+
+	/** タブを閉じても取得を続けるか。セグメントの結合が要らない動画で真にする */
+	outlivesTab?: boolean;
 
 	filename: string;
 

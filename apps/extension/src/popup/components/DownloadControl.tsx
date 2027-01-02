@@ -32,11 +32,11 @@ function progressLabel(task: DownloadTask): string {
 	const received = formatBytes(task.downloadedBytes);
 	const total = formatBytes(task.totalBytes);
 
-	// HLS はセグメントを集めてから保存する。何をしているのかを伝える
+	// 取得し終えてから保存先へ書き出す。総量が分からなければ、割合は出さない
 	if (task.status === 'processing') {
-		return received === undefined
-			? `セグメントを取得しています…（${task.progress}%）`
-			: `セグメントを取得しています…（${task.progress}% / ${received}）`;
+		const details = [task.progress > 0 ? `${task.progress}%` : undefined, received];
+		const shown = details.filter((part) => part !== undefined).join(' / ');
+		return shown === '' ? 'データを取得しています…' : `データを取得しています…（${shown}）`;
 	}
 
 	if (received !== undefined && total !== undefined) {

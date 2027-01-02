@@ -2,12 +2,15 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { type BrowserContext, chromium } from '@playwright/test';
+import { type BrowserContext, chromium, type Worker } from '@playwright/test';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 /** `pnpm build` の出力先。拡張機能はここからロードする。 */
 export const DIST_PATH = path.resolve(here, '../../dist');
+
+/** ダウンロード名に介入する、別の拡張機能の代わり。 */
+export const FILENAME_EXTENSION_PATH = path.resolve(here, '../fixtures/filename-extension');
 
 export type ExtensionContext = {
 	context: BrowserContext;
@@ -45,8 +48,11 @@ async function seedDownloadPreferences(userDataDir: string, downloadDir: string)
  * さらに Playwright の既定である Chrome Headless Shell は拡張機能を
  * サポートしないため、`channel: 'chromium'` でフルビルドを明示する。
  * これを省くと Service Worker が永久に現れずタイムアウトする。
+ *
+ * `others` には、一緒に読み込む別の拡張機能のフォルダを渡す。
  */
-export async function launchExtension(): Promise<ExtensionContext> {
+export async function launchExtension(others: string[] = []): Promise<ExtensionContext> {
+	const extensions = [DIST_PATH, ...others].join(',');
 	const userDataDir = await mkdtemp(path.join(tmpdir(), 'vdh-e2e-'));
 	const downloadDir = await mkdtemp(path.join(tmpdir(), 'vdh-downloads-'));
 	await seedDownloadPreferences(userDataDir, downloadDir);
@@ -55,15 +61,18 @@ export async function launchExtension(): Promise<ExtensionContext> {
 		downloadsPath: downloadDir,
 		channel: 'chromium',
 		args: [
-			`--disable-extensions-except=${DIST_PATH}`,
-			`--load-extension=${DIST_PATH}`,
+			`--disable-extensions-except=${extensions}`,
+			`--load-extension=${extensions}`,
 			'--no-first-run',
 			'--no-default-browser-check',
 		],
 	});
 
-	const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'));
 	// chrome-extension://<id>/service-worker-loader.js
+	const isOurs = (worker: Worker) => worker.url().endsWith('/service-worker-loader.js');
+	const worker =
+		context.serviceWorkers().find(isOurs) ??
+		(await context.waitForEvent('serviceworker', { predicate: isOurs }));
 	const extensionId = new URL(worker.url()).host;
 
 	return {

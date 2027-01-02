@@ -1,0 +1,9 @@
+#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXTINF:4,
+1080p/seg0.ts?moved
+#EXTINF:4,
+1080p/seg1.ts?moved
+#EXTINF:4,
+1080p/seg0.ts?moved&again
+#EXT-X-ENDLIST

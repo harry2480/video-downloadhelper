@@ -16,7 +16,9 @@ export type SegmentFetchFailure =
 	/** 1 セグメントとしては大きすぎる */
 	| { reason: 'too-large' }
 	/** 要求した範囲が返らなかった。#EXT-X-BYTERANGE で使う */
-	| { reason: 'range-not-satisfied' };
+	| { reason: 'range-not-satisfied' }
+	/** 動画の代わりに Web ページが返った */
+	| { reason: 'web-page' };
 
 /** 取得するバイト範囲（両端を含む）。 */
 export type FetchByteRange = {

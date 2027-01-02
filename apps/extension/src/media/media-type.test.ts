@@ -98,6 +98,20 @@ describe('detectMediaType', () => {
 	});
 });
 
+describe('detectMediaType（ページが返った場合）', () => {
+	it('動画の URL でも HTML なら動画として扱わない', () => {
+		expect(
+			detectMediaType({ url: 'https://a.example/v.mp4', contentType: 'text/html; charset=utf-8' }),
+		).toBe('unknown');
+	});
+
+	it('マニフェストは HTML として配られていても、解析に任せる', () => {
+		expect(detectMediaType({ url: 'https://a.example/v.m3u8', contentType: 'text/html' })).toBe(
+			'hls',
+		);
+	});
+});
+
 describe('isSupportedMediaType', () => {
 	it('unknown 以外を対象とする', () => {
 		expect(isSupportedMediaType('hls')).toBe(true);

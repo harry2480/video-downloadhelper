@@ -33,6 +33,7 @@ export type DetectionInput = {
 	height?: number;
 	bitrate?: number;
 	estimatedSize?: number;
+	referrer?: string;
 	drm?: boolean;
 };
 
@@ -83,6 +84,7 @@ export function createDetectedMedia(
 		...(input.height !== undefined && { height: input.height }),
 		...(input.bitrate !== undefined && { bitrate: input.bitrate }),
 		...(input.estimatedSize !== undefined && { estimatedSize: input.estimatedSize }),
+		...(input.referrer !== undefined && { referrer: input.referrer }),
 		detectedBy: input.detectedBy,
 		...(input.drm !== undefined && { drm: input.drm }),
 		detectedAt: input.detectedAt,
@@ -244,4 +246,13 @@ export function upsertDetectedMedia(
 	});
 
 	return merged ? next : [...next, incoming];
+}
+
+/** 取得のときに付ける Referer の情報。ページが送っていなければ undefined。 */
+export function observedReferrer(
+	media: Pick<DetectedMedia, 'referrer' | 'sourceUrl'>,
+): { referrer: string; sourceUrl: string } | undefined {
+	return media.referrer === undefined
+		? undefined
+		: { referrer: media.referrer, sourceUrl: media.sourceUrl };
 }

@@ -5,6 +5,7 @@ import type {
 } from '../shared/ports/media-fetcher.port';
 import { discardBody, readHead, readTextWithinLimit } from '../shared/stream';
 import { isHttpUrl, isPrivateHostUrl } from '../shared/utils';
+import { withReferer } from './referer-rules';
 
 /**
  * マニフェスト再フェッチの実装。
@@ -33,13 +34,15 @@ const RANGE_TIMEOUT_MS = 15_000;
 /** テストでは fetch を差し替える。 */
 export function createMediaFetcher(fetchImpl: typeof fetch = fetch): MediaFetcherPort {
 	return {
-		async fetchText(url: string): Promise<FetchTextResult> {
+		async fetchText(url, observedReferrer): Promise<FetchTextResult> {
 			try {
-				const response = await fetchImpl(url, {
-					credentials: 'include',
-					redirect: 'follow',
-					signal: AbortSignal.timeout(TIMEOUT_MS),
-				});
+				const response = await withReferer(url, observedReferrer, (target) =>
+					fetchImpl(target, {
+						credentials: 'include',
+						redirect: 'follow',
+						signal: AbortSignal.timeout(TIMEOUT_MS),
+					}),
+				);
 
 				if (!response.ok) {
 					await discardBody(response.body);
@@ -63,19 +66,24 @@ export function createMediaFetcher(fetchImpl: typeof fetch = fetch): MediaFetche
 			}
 		},
 
-		async fetchRange(url, { offset, length, allowPrivateHosts }): Promise<FetchRangeResult> {
+		async fetchRange(
+			url,
+			{ offset, length, allowPrivateHosts, observedReferrer },
+		): Promise<FetchRangeResult> {
 			// 宛先はマニフェスト由来のことがある。公開ページから LAN を叩かせない
 			const isAllowed = (target: string) =>
 				isHttpUrl(target) && (allowPrivateHosts || !isPrivateHostUrl(target));
 			if (!isAllowed(url)) return { ok: false };
 
 			try {
-				const response = await fetchImpl(url, {
-					credentials: 'include',
-					redirect: 'follow',
-					headers: { Range: `bytes=${offset}-${offset + length - 1}` },
-					signal: AbortSignal.timeout(RANGE_TIMEOUT_MS),
-				});
+				const response = await withReferer(url, observedReferrer, (target) =>
+					fetchImpl(target, {
+						credentials: 'include',
+						redirect: 'follow',
+						headers: { Range: `bytes=${offset}-${offset + length - 1}` },
+						signal: AbortSignal.timeout(RANGE_TIMEOUT_MS),
+					}),
+				);
 
 				const redirectedOutside = response.url !== '' && !isAllowed(response.url);
 				// 範囲指定を無視された場合、先頭から読むなら使えるが途中からは使えない

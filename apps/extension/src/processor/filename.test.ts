@@ -99,6 +99,20 @@ describe('buildFilename', () => {
 		);
 	});
 
+	it('URL に拡張子がなければ Content-Type から決める', () => {
+		const name = (mimeType: string, type: 'direct' | 'audio' = 'direct') =>
+			buildFilename({
+				media: media({ sourceUrl: 'https://cdn.example.com/get?id=1', mimeType, type }),
+			})
+				.split('.')
+				.pop();
+
+		expect(name('video/webm')).toBe('webm');
+		expect(name('video/mp4')).toBe('mp4');
+		expect(name('audio/mpeg', 'audio')).toBe('mp3');
+		expect(name('application/octet-stream')).toBe('mp4');
+	});
+
 	it('解像度が不明なら付けない', () => {
 		expect(buildFilename({ media: media({ title: 'サンプル動画' }) })).toBe('サンプル動画.mp4');
 	});

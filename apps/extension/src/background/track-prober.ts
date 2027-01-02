@@ -1,4 +1,4 @@
-import { applyTrackKind } from '../media/detected-media.model';
+import { applyTrackKind, observedReferrer } from '../media/detected-media.model';
 import { normalizeMimeType } from '../media/media-type';
 import { probeTracks } from '../media/track-probe';
 import { selectVisibleMedia } from '../media/visible-media';
@@ -51,7 +51,7 @@ export class TrackProber {
 			if (generation !== this.registry.currentGeneration(tabId)) return;
 			if (!this.claim(tabId, item.dedupeKey)) continue;
 
-			const kind = await this.probe(sample, isPrivateHostUrl(item.sourceUrl));
+			const kind = await this.probe(sample, item);
 			if (kind === undefined) continue;
 
 			await this.registry.update(tabId, item.dedupeKey, generation, (current) =>
@@ -75,18 +75,17 @@ export class TrackProber {
 		return true;
 	}
 
-	private async probe(
-		sample: TrackSample,
-		allowPrivateHosts: boolean,
-	): Promise<TrackKind | undefined> {
+	private async probe(sample: TrackSample, item: DetectedMedia): Promise<TrackKind | undefined> {
 		let offset = sample.offset ?? 0;
 		let length = HEAD_BYTES;
+		const referrer = observedReferrer(item);
 
 		for (let read = 0; read < MAX_READS; read += 1) {
 			const fetched = await this.fetcher.fetchRange(sample.url, {
 				offset,
 				length,
-				allowPrivateHosts,
+				allowPrivateHosts: isPrivateHostUrl(item.sourceUrl),
+				...(referrer !== undefined && { observedReferrer: referrer }),
 			});
 			if (!fetched.ok) return undefined;
 

@@ -80,10 +80,35 @@ export function detectMediaType(input: { url: string; contentType?: string }): M
 	const extension = getPathExtension(input.url);
 	if (extension) {
 		const byExtension = EXTENSION_TO_TYPE[extension];
+		// `.mp4` の URL でも、返ってきたのがページなら動画ではない。
+		// マニフェストは text/html で配る設定のサーバーがあるため、解析に任せる
+		const isPage =
+			input.contentType !== undefined && normalizeMimeType(input.contentType) === 'text/html';
+		if (isPage && (byExtension === 'direct' || byExtension === 'audio')) return 'unknown';
 		if (byExtension) return byExtension;
 	}
 
 	return 'unknown';
+}
+
+/** 形式の既定（動画は mp4、音声は m4a）と違う拡張子にするもの。 */
+const MIME_TO_EXTENSION: Record<string, string> = {
+	'video/webm': 'webm',
+	'video/quicktime': 'mov',
+	'video/x-m4v': 'm4v',
+	'video/ogg': 'ogv',
+	'audio/mpeg': 'mp3',
+	'audio/aac': 'aac',
+	'audio/ogg': 'oga',
+	'audio/opus': 'opus',
+	'audio/webm': 'webm',
+	'audio/flac': 'flac',
+	'audio/wav': 'wav',
+};
+
+/** Content-Type に合う拡張子。形式の既定でよければ undefined。 */
+export function extensionFromMimeType(contentType: string): string | undefined {
+	return MIME_TO_EXTENSION[normalizeMimeType(contentType)];
 }
 
 /**

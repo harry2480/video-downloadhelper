@@ -9,12 +9,12 @@
 export type AssemblyJob = {
 	/** 進捗と結果を突き合わせるための ID。DownloadTask の ID を使う */
 	taskId: string;
-	/** HLS の Media Playlist、または DASH の MPD の絶対 URL */
+	/** HLS の Media Playlist、DASH の MPD、または動画ファイルの絶対 URL */
 	manifestUrl: string;
 	/** HLS の分離音声プレイリスト */
 	audioManifestUrl?: string;
-	/** マニフェストの種類。組み立て側の解析を分ける */
-	format: 'hls' | 'dash';
+	/** 取得するものの種類。`direct` は動画ファイルそのもので、解析も結合もしない */
+	format: 'hls' | 'dash' | 'direct';
 	/**
 	 * DASH で保存する Representation の `id`。
 	 *
@@ -31,6 +31,8 @@ export type AssemblyJob = {
 	 * ページが差し替えられない値（webRequest で観測した URL）を材料にする。
 	 */
 	allowPrivateHosts: boolean;
+	/** ページが送っていた Referer と、そのときの宛先。同じものを付けて取得する */
+	observedReferrer?: { referrer: string; sourceUrl: string };
 };
 
 export type AssemblerPort = {
@@ -39,6 +41,9 @@ export type AssemblerPort = {
 
 	/** 進行中の組み立てを止める。すでに終わっていても失敗にしない */
 	cancel: (taskId: string) => Promise<void>;
+
+	/** 組み立て役が動いているか。落ちていれば、進行中の取得はもう終わらない */
+	isRunning: () => Promise<boolean>;
 
 	/** オブジェクト URL を解放する。保存が終わった後に呼ぶ */
 	release: (objectUrl: string) => Promise<void>;

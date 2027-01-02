@@ -4,13 +4,20 @@ import { type StaticServer, startStaticServer } from '../e2e/static-server';
 
 export type Harness = ExtensionContext & { server: StaticServer };
 
-export async function startHarness(): Promise<Harness> {
+/** この拡張機能の Service Worker。別の拡張機能を一緒に読み込んでいても取り違えない。 */
+function findWorker(harness: Harness) {
+	return harness.context
+		.serviceWorkers()
+		.find((worker) => new URL(worker.url()).host === harness.extensionId);
+}
+
+export async function startHarness(otherExtensions: string[] = []): Promise<Harness> {
 	const server = await startStaticServer();
 
 	// 起動途中で失敗しても静的サーバーを閉じる。
 	// 開いたままだとハンドルが残り、テストプロセスが終了しなくなる
 	try {
-		const extension = await launchExtension();
+		const extension = await launchExtension(otherExtensions);
 		const harness: Harness = { ...extension, server };
 
 		try {
@@ -39,7 +46,7 @@ export async function startHarness(): Promise<Harness> {
  * 発生したリクエストは観測できない）。製品側は手動再スキャンで補う。
  */
 async function waitForExtensionReady(harness: Harness): Promise<void> {
-	const worker = harness.context.serviceWorkers()[0];
+	const worker = findWorker(harness);
 	if (!worker) throw new Error('service worker not found');
 
 	const deadline = Date.now() + 15_000;
@@ -76,7 +83,7 @@ export async function readStoredMedia(
 	harness: Harness,
 	tabId: number,
 ): Promise<DetectedMedia[] | undefined> {
-	const worker = harness.context.serviceWorkers()[0];
+	const worker = findWorker(harness);
 	if (!worker) throw new Error('service worker not found');
 
 	return worker.evaluate(async (id) => {
@@ -88,7 +95,7 @@ export async function readStoredMedia(
 
 /** storage に保存されている全タブ分のキーを返す。 */
 export async function listStoredKeys(harness: Harness): Promise<string[]> {
-	const worker = harness.context.serviceWorkers()[0];
+	const worker = findWorker(harness);
 	if (!worker) throw new Error('service worker not found');
 
 	return worker.evaluate(async () => {
@@ -99,7 +106,7 @@ export async function listStoredKeys(harness: Harness): Promise<string[]> {
 
 /** 拡張機能から見たタブ ID を取得する。Playwright の Page には存在しない概念のため。 */
 export async function resolveTabId(harness: Harness, urlSubstring: string): Promise<number> {
-	const worker = harness.context.serviceWorkers()[0];
+	const worker = findWorker(harness);
 	if (!worker) throw new Error('service worker not found');
 
 	const tabId = await worker.evaluate(async (needle) => {
@@ -154,7 +161,7 @@ export async function waitFor<T>(
 
 /** タイムアウト時の切り分け用に、拡張機能から見える状態をまとめて取る。 */
 export async function snapshot(harness: Harness): Promise<unknown> {
-	const worker = harness.context.serviceWorkers()[0];
+	const worker = findWorker(harness);
 	if (!worker) return { error: 'service worker not found' };
 
 	return worker.evaluate(async () => ({
@@ -169,7 +176,7 @@ export async function snapshot(harness: Harness): Promise<unknown> {
 
 /** ダウンロードタスクの保存状態を Service Worker の中から読む。 */
 export async function readStoredTasks(harness: Harness): Promise<DownloadTask[] | undefined> {
-	const worker = harness.context.serviceWorkers()[0];
+	const worker = findWorker(harness);
 	if (!worker) throw new Error('service worker not found');
 
 	return worker.evaluate(async () => {
@@ -193,7 +200,7 @@ export type DownloadItemSummary = {
  * 拡張機能側の状態ではなく、実際に保存が行われたかを確かめるために使う。
  */
 export async function searchDownloads(harness: Harness): Promise<DownloadItemSummary[]> {
-	const worker = harness.context.serviceWorkers()[0];
+	const worker = findWorker(harness);
 	if (!worker) throw new Error('service worker not found');
 
 	return worker.evaluate(async () => {

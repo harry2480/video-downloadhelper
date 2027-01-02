@@ -23,6 +23,7 @@ import { MediaRegistry } from './media-registry';
 
 const TAB_ID = 1;
 const MP4_URL = 'https://cdn.example.com/movie.mp4';
+const BLOB_URL = 'blob:chrome-extension://x/file';
 const HLS_URL = 'https://cdn.example.com/master.m3u8';
 
 function input(sourceUrl: string, overrides: Partial<DetectionInput> = {}): DetectionInput {
@@ -88,12 +89,14 @@ function createHarness() {
 	const cancelledJobs: string[] = [];
 	const released: string[] = [];
 	let startAssemblyFails = false;
+	let assemblerRunning = true;
 
 	const assembler: AssemblerPort = {
 		async start(job) {
 			if (startAssemblyFails) throw new Error('offscreen を作れない');
 			jobs.push(job);
 		},
+		isRunning: async () => assemblerRunning,
 		async cancel(taskId) {
 			cancelledJobs.push(taskId);
 		},
@@ -124,6 +127,9 @@ function createHarness() {
 		jobs,
 		cancelledJobs,
 		released,
+		stopAssembler() {
+			assemblerRunning = false;
+		},
 		failAssemblyStart() {
 			startAssemblyFails = true;
 		},
@@ -146,6 +152,16 @@ function createHarness() {
 		/** Service Worker が依頼の途中で止まった状態を作る */
 		strandTask() {
 			stored = stored.map((task) => ({ ...task, status: 'queued' as const }));
+		},
+		/** 保存を始め、取得が終わってブラウザへ渡ったところまで進める */
+		async startAndFetch(mediaId: string) {
+			await manager.start(TAB_ID, { mediaId });
+			await this.finishFetch();
+		},
+		async finishFetch() {
+			const task = stored.find((item) => item.status === 'processing');
+			if (task === undefined) throw new Error('取得中のタスクがない');
+			await manager.handleAssemblyDone(task.id, BLOB_URL, 1_024, undefined);
 		},
 		async detectHls(sourceUrl: string = HLS_URL) {
 			const found = await this.detect(sourceUrl);
@@ -172,7 +188,13 @@ describe('start', () => {
 
 		await harness.manager.start(TAB_ID, { mediaId: media.id });
 
-		expect(harness.started).toEqual([{ url: MP4_URL, filename: expect.stringMatching(/\.mp4$/) }]);
+		expect(harness.started).toHaveLength(0);
+		expect(harness.jobs[0]).toMatchObject({ manifestUrl: MP4_URL, format: 'direct' });
+		expect(harness.tasks[0]?.status).toBe('processing');
+
+		await harness.finishFetch();
+
+		expect(harness.started).toEqual([{ url: BLOB_URL, filename: 'サンプル動画.mp4' }]);
 		expect(harness.tasks[0]).toMatchObject({
 			mediaId: media.id,
 			tabId: TAB_ID,
@@ -205,7 +227,7 @@ describe('start', () => {
 			variantKey: variantKey({ id: 'v1', url: 'https://cdn.example.com/720.mp4', height: 720 }),
 		});
 
-		expect(harness.started[0]?.url).toBe('https://cdn.example.com/720.mp4');
+		expect(harness.jobs[0]?.manifestUrl).toBe('https://cdn.example.com/720.mp4');
 		expect(harness.tasks[0]?.filename).toBe('サンプル動画_720p.mp4');
 	});
 
@@ -312,6 +334,18 @@ describe('start', () => {
 		expect(harness.tasks[0]?.status).toBe('processing');
 	});
 
+	it('ページが送っていた Referer を取得先へ引き継ぐ', async () => {
+		const harness = createHarness();
+		const media = await harness.detect(MP4_URL, { referrer: 'https://example.com/watch' });
+
+		await harness.manager.start(TAB_ID, { mediaId: media.id });
+
+		expect(harness.jobs[0]?.observedReferrer).toEqual({
+			referrer: 'https://example.com/watch',
+			sourceUrl: MP4_URL,
+		});
+	});
+
 	it('解析前の HLS は保存できない', async () => {
 		// Master Playlist を渡すことになり、必ず失敗する
 		const harness = createHarness();
@@ -411,7 +445,7 @@ describe('start', () => {
 		harness.failStart({ reason: 'denied' });
 		const media = await harness.detect(MP4_URL);
 
-		await harness.manager.start(TAB_ID, { mediaId: media.id });
+		await harness.startAndFetch(media.id);
 
 		expect(harness.tasks[0]).toMatchObject({
 			status: 'failed',
@@ -426,14 +460,14 @@ describe('start', () => {
 		await harness.manager.start(TAB_ID, { mediaId: media.id });
 		await harness.manager.start(TAB_ID, { mediaId: media.id });
 
-		expect(harness.started).toHaveLength(1);
+		expect(harness.jobs).toHaveLength(1);
 		expect(harness.tasks).toHaveLength(1);
 	});
 
 	it('終わったメディアはもう一度保存できる', async () => {
 		const harness = createHarness();
 		const media = await harness.detect(MP4_URL);
-		await harness.manager.start(TAB_ID, { mediaId: media.id });
+		await harness.startAndFetch(media.id);
 
 		harness.setSnapshots([
 			{ downloadId: 1, state: 'complete', bytesReceived: 100, totalBytes: 100 },
@@ -441,7 +475,7 @@ describe('start', () => {
 		await harness.manager.refresh();
 		await harness.manager.start(TAB_ID, { mediaId: media.id });
 
-		expect(harness.started).toHaveLength(2);
+		expect(harness.jobs).toHaveLength(2);
 	});
 });
 
@@ -449,7 +483,7 @@ describe('進捗の取り込み', () => {
 	it('問い合わせた現況をタスクへ反映して通知する', async () => {
 		const harness = createHarness();
 		const media = await harness.detect(MP4_URL);
-		await harness.manager.start(TAB_ID, { mediaId: media.id });
+		await harness.startAndFetch(media.id);
 		harness.broadcasts.length = 0;
 
 		harness.setSnapshots([
@@ -464,7 +498,7 @@ describe('進捗の取り込み', () => {
 	it('変化がなければ通知しない', async () => {
 		const harness = createHarness();
 		const media = await harness.detect(MP4_URL);
-		await harness.manager.start(TAB_ID, { mediaId: media.id });
+		await harness.startAndFetch(media.id);
 
 		harness.setSnapshots([
 			{ downloadId: 1, state: 'in-progress', bytesReceived: 512, totalBytes: 1_024 },
@@ -479,7 +513,7 @@ describe('進捗の取り込み', () => {
 	it('履歴から消されたダウンロードを進行中のまま残さない', async () => {
 		const harness = createHarness();
 		const media = await harness.detect(MP4_URL);
-		await harness.manager.start(TAB_ID, { mediaId: media.id });
+		await harness.startAndFetch(media.id);
 
 		// 問い合わせても返らない状態にする
 		harness.setSnapshots([]);
@@ -497,10 +531,23 @@ describe('進捗の取り込み', () => {
 		const harness = createHarness();
 		const media = await harness.detect(MP4_URL);
 		harness.failStart({ reason: 'unknown', detail: 'stopped' });
-		await harness.manager.start(TAB_ID, { mediaId: media.id });
+		await harness.startAndFetch(media.id);
 		harness.strandTask();
 
 		harness.advance(5 * 60_000);
+		await harness.manager.refresh();
+
+		expect(harness.tasks[0]?.status).toBe('failed');
+	});
+
+	it('組み立て役が落ちていたら、取得中のまま残さない', async () => {
+		const harness = createHarness();
+		const media = await harness.detect(MP4_URL);
+		await harness.manager.start(TAB_ID, { mediaId: media.id });
+		await harness.manager.refresh();
+		expect(harness.tasks[0]?.status).toBe('processing');
+
+		harness.stopAssembler();
 		await harness.manager.refresh();
 
 		expect(harness.tasks[0]?.status).toBe('failed');
@@ -518,7 +565,7 @@ describe('進捗の取り込み', () => {
 	it('完了の通知で状態を完了にする', async () => {
 		const harness = createHarness();
 		const media = await harness.detect(MP4_URL);
-		await harness.manager.start(TAB_ID, { mediaId: media.id });
+		await harness.startAndFetch(media.id);
 
 		harness.setSnapshots([
 			{ downloadId: 1, state: 'complete', bytesReceived: 1_024, totalBytes: 1_024 },
@@ -702,7 +749,7 @@ describe('cancel / retry', () => {
 	it('進行中の取得を止めて状態を中止にする', async () => {
 		const harness = createHarness();
 		const media = await harness.detect(MP4_URL);
-		await harness.manager.start(TAB_ID, { mediaId: media.id });
+		await harness.startAndFetch(media.id);
 
 		const taskId = harness.tasks[0]?.id as string;
 		await harness.manager.cancel(taskId);
@@ -733,9 +780,9 @@ describe('cancel / retry', () => {
 
 		await harness.manager.retry(taskId);
 
-		expect(harness.started).toHaveLength(2);
+		expect(harness.jobs).toHaveLength(2);
 		expect(harness.tasks).toHaveLength(1);
-		expect(harness.tasks[0]).toMatchObject({ id: taskId, status: 'downloading' });
+		expect(harness.tasks[0]).toMatchObject({ id: taskId, status: 'processing' });
 	});
 
 	it('やり直し時にメディアが消えていたら理由を残す', async () => {
@@ -748,7 +795,7 @@ describe('cancel / retry', () => {
 
 		await harness.manager.retry(taskId);
 
-		expect(harness.started).toHaveLength(1);
+		expect(harness.jobs).toHaveLength(1);
 		expect(harness.tasks[0]).toMatchObject({
 			status: 'failed',
 			error: expect.stringContaining('見つかりませんでした'),
@@ -762,7 +809,7 @@ describe('cancel / retry', () => {
 
 		await harness.manager.retry(harness.tasks[0]?.id as string);
 
-		expect(harness.started).toHaveLength(1);
+		expect(harness.jobs).toHaveLength(1);
 	});
 });
 
@@ -780,9 +827,21 @@ describe('タブ単位の扱い', () => {
 		expect(await harness.manager.listByTab(999)).toEqual([]);
 	});
 
-	it('タブを閉じたらそのタブのタスクを外す', async () => {
+	it('動画ファイルの取得はタブを閉じても続け、保存まで見届ける', async () => {
 		const harness = createHarness();
 		const media = await harness.detect(MP4_URL);
+		await harness.manager.start(TAB_ID, { mediaId: media.id });
+
+		await harness.manager.forgetTab(TAB_ID);
+		expect(harness.cancelledJobs).toHaveLength(0);
+		await harness.finishFetch();
+
+		expect(harness.started).toHaveLength(1);
+	});
+
+	it('タブを閉じたらそのタブのタスクを外す', async () => {
+		const harness = createHarness();
+		const media = await harness.detectHls();
 		await harness.manager.start(TAB_ID, { mediaId: media.id });
 
 		await harness.manager.forgetTab(TAB_ID);

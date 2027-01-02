@@ -1,6 +1,7 @@
 import { parseMpd } from '../media/dash/parser';
 import { detectPlaylistKind, parseMediaPlaylist } from '../media/hls/parser';
 import type { ParsedMediaPlaylist } from '../media/hls/types';
+import { looksLikeWebPage, WEB_PAGE_HEAD_BYTES } from '../media/web-page';
 import { planDashDownload } from '../processor/dash-download';
 import type { MediaContainer, PlannedSegment } from '../processor/download-plan';
 import { planHlsDownload } from '../processor/hls-download';
@@ -11,6 +12,7 @@ import {
 	type OffscreenToBackground,
 	parseAssemblyCommand,
 } from '../shared/messages';
+import type { SegmentFetchFailure } from '../shared/ports/segment-fetcher.port';
 import type { SegmentSinkPort } from '../shared/ports/segment-sink.port';
 import { createDecryptor } from './decryptor.adapter';
 import { createFfmpegRunner } from './ffmpeg-runner';
@@ -20,6 +22,7 @@ import {
 	createAssemblyFile,
 	releaseObjectUrl,
 } from './opfs-store';
+import { createRefererSession, type RefererSession } from './referer-session';
 import { createSegmentFetcher } from './segment-fetcher';
 
 /**
@@ -37,7 +40,10 @@ import { createSegmentFetcher } from './segment-fetcher';
  * メモリの上限になるのを避けるため。
  */
 
-const FETCH_FAILED = 'セグメントを取得できませんでした';
+const FETCH_FAILED = '動画のデータを取得できませんでした';
+const REJECTED = 'サーバーに拒否されました（認証や有効期限が原因の可能性があります）';
+const WEB_PAGE =
+	'動画の代わりに Web ページが返ってきました（ページを再読み込みしてからお試しください）';
 const KEY_FAILED = '復号鍵を取得できませんでした';
 const DECRYPT_FAILED = 'セグメントを復号できませんでした';
 const RANGE_FAILED = '配信側がバイトレンジ指定に対応していませんでした';
@@ -116,13 +122,18 @@ function notifyDone(
 	taskId: string,
 	objectUrl: string,
 	bytes: number,
-	container: MediaContainer,
+	container?: MediaContainer,
 ): void {
-	void chrome.runtime
-		.sendMessage({ kind: 'assembly-done', taskId, objectUrl, bytes, container })
-		.catch(() => {
-			void releaseObjectUrl(objectUrl);
-		});
+	const message: OffscreenToBackground = {
+		kind: 'assembly-done',
+		taskId,
+		objectUrl,
+		bytes,
+		...(container !== undefined && { container }),
+	};
+	void chrome.runtime.sendMessage(message).catch(() => {
+		void releaseObjectUrl(objectUrl);
+	});
 }
 
 /**
@@ -144,8 +155,17 @@ function describeFailure(error: SegmentDownloadError): string {
 		case 'cancelled':
 			return CANCELLED;
 		case 'fetch-failed':
-			return error.failure.reason === 'range-not-satisfied' ? RANGE_FAILED : FETCH_FAILED;
+			return describeFetchFailure(error.failure);
 	}
+}
+
+function describeFetchFailure(failure: SegmentFetchFailure): string {
+	if (failure.reason === 'range-not-satisfied') return RANGE_FAILED;
+	if (failure.reason === 'web-page') return WEB_PAGE;
+	if (failure.reason === 'http-error' && (failure.status === 401 || failure.status === 403)) {
+		return REJECTED;
+	}
+	return FETCH_FAILED;
 }
 
 /**
@@ -201,12 +221,86 @@ function buildPlan(
 	return plan.ok ? { ok: true, value: plan.value } : { ok: false, reason: plan.error.reason };
 }
 
-async function assemble(command: AssembleCommand): Promise<void> {
+/**
+ * 依頼された取得を行う。
+ *
+ * Referer のルールは、成否によらずこの実行の終わりに外す。
+ */
+async function runCommand(command: AssembleCommand): Promise<void> {
+	const referer = createRefererSession(command.observedReferrer);
+	try {
+		await (command.format === 'direct'
+			? downloadDirect(command, referer)
+			: assemble(command, referer));
+	} finally {
+		await referer.close();
+	}
+}
+
+/** 動画ファイルをそのまま取得する。解析も結合もしない。 */
+async function downloadDirect(command: AssembleCommand, referer: RefererSession): Promise<void> {
+	const { taskId, allowPrivateHosts, maxBytes } = command;
+	const token = runs.start(taskId);
+	const file = await createAssemblyFile();
+	let lastNotifiedAt = 0;
+
+	try {
+		const result = await createSegmentFetcher({ allowPrivateHosts, referer }).downloadFile(
+			command.manifestUrl,
+			{
+				sink: file.sink,
+				maxBytes,
+				isCancelled: () => token.cancelled || !runs.isCurrent(taskId, token),
+				onProgress: (bytes, total) => {
+					const now = Date.now();
+					if (now - lastNotifiedAt < PROGRESS_INTERVAL_MS || !runs.isCurrent(taskId, token)) return;
+
+					lastNotifiedAt = now;
+					notify({ kind: 'assembly-progress', taskId, completed: bytes, total: total ?? 0, bytes });
+				},
+			},
+		);
+
+		if (!result.ok || !runs.isCurrent(taskId, token)) {
+			await file.discard();
+			if (!result.ok) fail(taskId, token, describeFailure(result.error));
+			return;
+		}
+
+		// 名前は拡張子まで決まっている。中身の種類は断定しない
+		const published = await file.publish('application/octet-stream');
+		// 書き終えるのを待つ間に、中止して走り直されていることがある
+		if (!runs.isCurrent(taskId, token)) {
+			await releaseObjectUrl(published.objectUrl);
+			return;
+		}
+		runs.end(taskId, token);
+		notifyDone(taskId, published.objectUrl, published.bytes);
+	} catch (error) {
+		await file.discard();
+		throw error;
+	}
+}
+
+/**
+ * 組み立て済みのファイルを保存する。
+ *
+ * **`chrome.downloads.download` ではなくリンクを使う。** 理由は
+ * `background/download.adapter.ts` を参照。
+ */
+function saveObjectUrl(objectUrl: string, filename: string): void {
+	const link = document.createElement('a');
+	link.href = objectUrl;
+	link.download = filename;
+	link.click();
+}
+
+async function assemble(command: AssembleCommand, referer: RefererSession): Promise<void> {
 	const { taskId, manifestUrl, maxBytes, allowPrivateHosts } = command;
 
 	const run = runs.start(taskId);
 	// 取得の宛先は依頼ごとに決まる。使い回さず、この実行のためだけに作る
-	const fetcher = createSegmentFetcher({ allowPrivateHosts });
+	const fetcher = createSegmentFetcher({ allowPrivateHosts, referer });
 
 	const manifest = await fetcher.fetchText(manifestUrl);
 	if (!manifest.ok) {
@@ -226,7 +320,9 @@ async function assemble(command: AssembleCommand): Promise<void> {
 
 	const plan = buildPlan(command, manifest.text, audioText);
 	if (!plan.ok) {
-		fail(taskId, run, plan.reason);
+		// 解析できなかったときだけ見る。コメントで始まる MPD を巻き込まないため
+		const head = new TextEncoder().encode(manifest.text.slice(0, WEB_PAGE_HEAD_BYTES));
+		fail(taskId, run, looksLikeWebPage(head) ? WEB_PAGE : plan.reason);
 		return;
 	}
 
@@ -358,7 +454,7 @@ chrome.runtime.onMessage.addListener((raw, sender) => {
 	if (command === undefined) return false;
 
 	if (command.kind === 'assemble') {
-		void assemble(command).catch(() => {
+		void runCommand(command).catch(() => {
 			// 例外で降りたときも、走っている実行として残さない
 			const run = runs.start(command.taskId);
 			fail(command.taskId, run, FETCH_FAILED);
@@ -368,6 +464,11 @@ chrome.runtime.onMessage.addListener((raw, sender) => {
 
 	if (command.kind === 'cancel-assembly') {
 		runs.cancel(command.taskId);
+		return false;
+	}
+
+	if (command.kind === 'save-object-url') {
+		saveObjectUrl(command.objectUrl, command.filename);
 		return false;
 	}
 

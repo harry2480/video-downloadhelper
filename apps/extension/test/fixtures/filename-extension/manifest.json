@@ -1,0 +1,7 @@
+{
+	"manifest_version": 3,
+	"name": "ダウンロード名に介入する拡張機能",
+	"version": "1.0.0",
+	"permissions": ["downloads"],
+	"background": { "service_worker": "service-worker.js" }
+}

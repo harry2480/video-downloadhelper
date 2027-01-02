@@ -1,4 +1,4 @@
-import { isMediaExtension } from '../media/media-type';
+import { extensionFromMimeType, isMediaExtension } from '../media/media-type';
 import type { DetectedMedia, MediaType, MediaVariant } from '../shared/types';
 
 /**
@@ -196,11 +196,15 @@ function decodeSafely(value: string): string {
  * 拡張子を決める。
  *
  * HLS / DASH は URL の拡張子（.m3u8 / .mpd）が出力形式と一致しないため、
- * 種別から決める。直接メディアは URL の拡張子を優先する。
+ * 種別から決める。直接メディアは URL の拡張子を優先し、無ければ Content-Type を見る。
+ * 保存時にブラウザは拡張子を補わないため、ここで決めきる。
  */
 function pickExtension(media: DetectedMedia, variant: MediaVariant | undefined): string {
 	if (media.type === 'hls' || media.type === 'dash') return EXTENSION_BY_TYPE[media.type];
 
 	const fromUrl = extensionFromUrl(variant?.url ?? media.sourceUrl);
-	return fromUrl ?? EXTENSION_BY_TYPE[media.type];
+	if (fromUrl !== undefined) return fromUrl;
+
+	const fromMime = media.mimeType === undefined ? undefined : extensionFromMimeType(media.mimeType);
+	return fromMime ?? EXTENSION_BY_TYPE[media.type];
 }

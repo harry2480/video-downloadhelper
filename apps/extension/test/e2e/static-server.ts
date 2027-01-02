@@ -72,7 +72,45 @@ export async function startStaticServer(): Promise<StaticServer> {
 	const server = createServer((request, response) => {
 		void (async () => {
 			const requestUrl = new URL(request.url ?? '/', 'http://localhost');
-			const resolved = path.resolve(FIXTURES_DIR, `.${requestUrl.pathname}`);
+			// `/guarded/` の下は、参照元を確かめる配信元として振る舞う。
+			// 自サイトのページからの参照でなければ、200 のまま HTML を返す
+			const isGuarded = requestUrl.pathname.startsWith('/guarded/');
+			const pathname = isGuarded
+				? requestUrl.pathname.slice('/guarded'.length)
+				: requestUrl.pathname;
+			const resolved = path.resolve(FIXTURES_DIR, `.${pathname}`);
+
+			const isRefused =
+				(isGuarded &&
+					!pathname.endsWith('.html') &&
+					!/\/guarded\/[^/]+\.html$/.test(request.headers.referer ?? '')) ||
+				// `?playerOnly` を付けると、video 要素以外には HTML を返す
+				(requestUrl.searchParams.has('playerOnly') &&
+					request.headers['sec-fetch-dest'] !== 'video');
+			const host = request.headers.host ?? '';
+			const isMoving = requestUrl.searchParams.has('moved');
+			// `?moved` を付けると、別ホスト名（localhost）へ転送する
+			if (isMoving && host.startsWith('127.0.0.1:')) {
+				response
+					.writeHead(302, {
+						location: `http://${host.replace('127.0.0.1', 'localhost')}${request.url}`,
+						'cache-control': 'no-store',
+					})
+					.end();
+				return;
+			}
+			// 転送先は別の配信元なので、オリジンだけの Referer を求める
+			const isMovedOk =
+				isMoving && /^http:\/\/127\.0\.0\.1:\d+\/$/.test(request.headers.referer ?? '');
+			if (isRefused && !isMovedOk) {
+				response
+					.writeHead(200, {
+						'content-type': 'text/html; charset=utf-8',
+						'cache-control': 'no-store',
+					})
+					.end('<!doctype html><title>アクセスできません</title>');
+				return;
+			}
 
 			// `?delayMs=N` で応答を遅らせる。
 			// 「メタデータ読み込みが後から起きる」順序を確定させるために使う
