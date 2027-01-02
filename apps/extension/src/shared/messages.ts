@@ -55,11 +55,11 @@ export type BackgroundToOffscreen =
 	| {
 			kind: 'assemble';
 			taskId: string;
-			/** HLS の Media Playlist、または DASH の MPD の絶対 URL */
+			/** HLS の Media Playlist、DASH の MPD、または動画ファイルの絶対 URL */
 			manifestUrl: string;
 			/** HLS の分離音声 Media Playlist の絶対 URL */
 			audioManifestUrl?: string;
-			format: 'hls' | 'dash';
+			format: 'hls' | 'dash' | 'direct';
 			/** DASH で保存する Representation の id */
 			representationId?: string;
 			/** 合計サイズの上限（バイト） */
@@ -69,7 +69,11 @@ export type BackgroundToOffscreen =
 			 * 検出元のメディア URL 自体がプライベートな場合にのみ真になる
 			 */
 			allowPrivateHosts: boolean;
+			/** ページが送っていた Referer と、そのときの宛先 */
+			observedReferrer?: { referrer: string; sourceUrl: string };
 	  }
+	/** 組み立て済みのファイルを、名前を付けて保存する */
+	| { kind: 'save-object-url'; objectUrl: string; filename: string }
 	| { kind: 'cancel-assembly'; taskId: string }
 	| { kind: 'release-object-url'; objectUrl: string };
 
@@ -78,9 +82,9 @@ export type OffscreenToBackground =
 	| {
 			kind: 'assembly-progress';
 			taskId: string;
-			/** 取得済みのセグメント数 */
+			/** 取得済みのセグメント数。動画ファイルではバイト数 */
 			completed: number;
-			/** セグメントの総数 */
+			/** completed の総量。分からなければ 0 */
 			total: number;
 			bytes: number;
 	  }
@@ -89,11 +93,25 @@ export type OffscreenToBackground =
 			taskId: string;
 			objectUrl: string;
 			bytes: number;
-			/** 出来上がったファイルのコンテナ。保存名の拡張子を合わせるために使う */
-			container: 'ts' | 'mp4';
+			/** 組み立てたファイルのコンテナ。保存名の拡張子を合わせるために使う。動画ファイルでは無し */
+			container?: 'ts' | 'mp4';
 	  }
 	/** 理由はユーザーへ出せる文言にしてから送る */
 	| { kind: 'assembly-failed'; taskId: string; reason: string };
+
+/**
+ * Offscreen Document から Background への、Referer の依頼。
+ *
+ * 反映を待ってから取得するため、**応答（true）を返すこと。**
+ */
+export type RefererMessage =
+	| {
+			kind: 'set-referer';
+			/** 取得ごとの目印 */
+			tag: number;
+			observedReferrer: { referrer: string; sourceUrl: string };
+	  }
+	| { kind: 'clear-referer'; tag: number };
 
 /** Popup が Background へ張る Port の名前。 */
 export const POPUP_PORT_NAME = 'popup';
@@ -264,14 +282,21 @@ export function parseOffscreenMessage(raw: unknown): OffscreenToBackground | und
 		const bytes = parseCount(raw.bytes);
 		if (objectUrl === undefined || bytes === undefined) return undefined;
 
-		// 組み立て結果は必ずオブジェクト URL。そのまま chrome.downloads へ渡すため、
+		// 組み立て結果は必ずオブジェクト URL。そのまま保存へ渡すため、
 		// 信頼境界で形を確かめておく
 		if (!objectUrl.startsWith('blob:')) return undefined;
 
 		// 拡張子の決定に使う。知らない値を通すと保存名が壊れる
-		if (raw.container !== 'ts' && raw.container !== 'mp4') return undefined;
+		const { container } = raw;
+		if (container !== undefined && container !== 'ts' && container !== 'mp4') return undefined;
 
-		return { kind: 'assembly-done', taskId, objectUrl, bytes, container: raw.container };
+		return {
+			kind: 'assembly-done',
+			taskId,
+			objectUrl,
+			bytes,
+			...(container !== undefined && { container }),
+		};
 	}
 
 	if (raw.kind === 'assembly-failed') {
@@ -282,6 +307,34 @@ export function parseOffscreenMessage(raw: unknown): OffscreenToBackground | und
 	}
 
 	return undefined;
+}
+
+/** Offscreen から届いた Referer の依頼を検証する。 */
+export function parseRefererMessage(raw: unknown): RefererMessage | undefined {
+	if (!isRecord(raw)) return undefined;
+
+	const { tag } = raw;
+	if (typeof tag !== 'number' || !Number.isSafeInteger(tag) || tag <= 0) return undefined;
+
+	if (raw.kind === 'clear-referer') return { kind: 'clear-referer', tag };
+	if (raw.kind !== 'set-referer') return undefined;
+
+	const { observedReferrer } = parseObservedReferrer(raw.observedReferrer);
+	return observedReferrer === undefined
+		? undefined
+		: { kind: 'set-referer', tag, observedReferrer };
+}
+
+/** 読めなければ Referer を付けないだけで、保存は妨げない。 */
+function parseObservedReferrer(raw: unknown): {
+	observedReferrer?: { referrer: string; sourceUrl: string };
+} {
+	if (!isRecord(raw)) return {};
+	const referrer = parseId(raw.referrer);
+	const sourceUrl = parseId(raw.sourceUrl);
+	return referrer === undefined || sourceUrl === undefined
+		? {}
+		: { observedReferrer: { referrer, sourceUrl } };
 }
 
 /** Background から届いた指示を検証する（Offscreen 側の受け口）。 */
@@ -296,7 +349,9 @@ export function parseAssemblyCommand(raw: unknown): BackgroundToOffscreen | unde
 			return undefined;
 		}
 		if (!isHttpUrl(manifestUrl)) return undefined;
-		if (raw.format !== 'hls' && raw.format !== 'dash') return undefined;
+		if (raw.format !== 'hls' && raw.format !== 'dash' && raw.format !== 'direct') {
+			return undefined;
+		}
 
 		// **指定があるのに読めない値なら受け取らない。** 未指定として扱うと
 		// 既定の Representation で保存してしまう
@@ -321,12 +376,22 @@ export function parseAssemblyCommand(raw: unknown): BackgroundToOffscreen | unde
 			...(representationId !== undefined && { representationId }),
 			maxBytes,
 			allowPrivateHosts: raw.allowPrivateHosts === true,
+			...parseObservedReferrer(raw.observedReferrer),
 		};
 	}
 
 	if (raw.kind === 'cancel-assembly') {
 		const taskId = parseId(raw.taskId);
 		return taskId === undefined ? undefined : { kind: 'cancel-assembly', taskId };
+	}
+
+	if (raw.kind === 'save-object-url') {
+		const objectUrl = parseId(raw.objectUrl);
+		const filename = parseId(raw.filename);
+		if (objectUrl === undefined || filename === undefined) return undefined;
+		if (!objectUrl.startsWith('blob:')) return undefined;
+
+		return { kind: 'save-object-url', objectUrl, filename };
 	}
 
 	if (raw.kind === 'release-object-url') {

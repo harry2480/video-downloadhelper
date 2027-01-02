@@ -1,6 +1,14 @@
-import type { FetchByteRange, SegmentFetcherPort } from '../shared/ports/segment-fetcher.port';
+import { looksLikeWebPage, WEB_PAGE_HEAD_BYTES } from '../media/web-page';
+import type { SegmentDownloadError } from '../processor/segment-download';
+import type {
+	FetchByteRange,
+	SegmentFetcherPort,
+	SegmentFetchFailure,
+} from '../shared/ports/segment-fetcher.port';
+import type { SegmentSinkPort } from '../shared/ports/segment-sink.port';
 import { discardBody, readBytesWithinLimit, readTextWithinLimit } from '../shared/stream';
-import { err, isHttpUrl, isPrivateHostUrl, ok } from '../shared/utils';
+import { err, isHttpUrl, isPrivateHostUrl, ok, type Result } from '../shared/utils';
+import type { RefererSession } from './referer-session';
 
 /**
  * セグメント取得の実装。
@@ -38,14 +46,36 @@ const MAX_MANIFEST_BYTES = 64 * 1024 * 1024;
  */
 const TIMEOUT_MS = 30 * 60_000;
 
+/**
+ * 動画ファイルの取得で、データが途切れたまま待つ上限。
+ *
+ * 全体の時間では切らない。大きなファイルは、進んでいる限り待つ。
+ */
+const STALL_TIMEOUT_MS = 60_000;
+
+type FileDownloadOptions = {
+	sink: SegmentSinkPort;
+	maxBytes: number;
+	/** 総バイト数は、配信側が伝えてこなければ undefined */
+	onProgress: (bytes: number, total: number | undefined) => void;
+	isCancelled: () => boolean;
+};
+
 type OffscreenFetcher = SegmentFetcherPort & {
 	/** マニフェストの取得。Media Playlist を読むために使う */
 	fetchText: (url: string) => Promise<{ ok: true; text: string } | { ok: false }>;
+	/** 動画ファイルを丸ごと取得し、届いたものから書き出す */
+	downloadFile: (
+		url: string,
+		options: FileDownloadOptions,
+	) => Promise<Result<{ bytes: number }, SegmentDownloadError>>;
 };
 
 type FetcherOptions = {
 	/** プライベートネットワーク宛を許すか。組み立ての依頼ごとに決まる */
 	allowPrivateHosts?: boolean;
+	/** 取得先に Referer を付ける */
+	referer?: RefererSession;
 	/** テストでは fetch を差し替える */
 	fetchImpl?: typeof fetch;
 };
@@ -69,6 +99,17 @@ function matchesRequestedRange(response: Response, range: FetchByteRange): boole
 	);
 }
 
+function concat(
+	head: Uint8Array<ArrayBuffer>,
+	tail: Uint8Array<ArrayBuffer> | undefined,
+): Uint8Array<ArrayBuffer> {
+	if (tail === undefined) return head;
+	const merged = new Uint8Array(head.byteLength + tail.byteLength);
+	merged.set(head);
+	merged.set(tail, head.byteLength);
+	return merged;
+}
+
 export function createSegmentFetcher(options: FetcherOptions = {}): OffscreenFetcher {
 	const fetchImpl = options.fetchImpl ?? fetch;
 
@@ -78,11 +119,15 @@ export function createSegmentFetcher(options: FetcherOptions = {}): OffscreenFet
 		return options.allowPrivateHosts === true || !isPrivateHostUrl(url);
 	}
 
-	async function request(url: string, range?: FetchByteRange): Promise<Response | undefined> {
-		const response = await fetchImpl(url, {
+	async function request(
+		url: string,
+		range?: FetchByteRange,
+		signal: AbortSignal = AbortSignal.timeout(TIMEOUT_MS),
+	): Promise<Response | undefined> {
+		const response = await fetchImpl((await options.referer?.prepare(url)) ?? url, {
 			credentials: 'include',
 			redirect: 'follow',
-			signal: AbortSignal.timeout(TIMEOUT_MS),
+			signal,
 			// Range は両端を含む。length が 0 の範囲は要求しない（下で弾く）
 			...(range !== undefined && {
 				headers: { Range: `bytes=${range.offset}-${range.offset + range.length - 1}` },
@@ -156,6 +201,9 @@ export function createSegmentFetcher(options: FetcherOptions = {}): OffscreenFet
 					return err({ reason: 'range-not-satisfied' });
 				}
 
+				// 連結すると、途中にページの混ざった再生できないファイルになる
+				if (looksLikeWebPage(read.bytes)) return err({ reason: 'web-page' });
+
 				return ok(read.bytes);
 			} catch {
 				// タイムアウト・DNS・CORS 等
@@ -185,6 +233,84 @@ export function createSegmentFetcher(options: FetcherOptions = {}): OffscreenFet
 				return await readTextWithinLimit(response.body, MAX_MANIFEST_BYTES);
 			} catch {
 				return { ok: false };
+			}
+		},
+
+		async downloadFile(url, { sink, maxBytes, onProgress, isCancelled }) {
+			const failed = (failure: SegmentFetchFailure) =>
+				err<SegmentDownloadError>({ type: 'fetch-failed', index: 0, failure });
+			if (!isAllowed(url)) return failed({ reason: 'network' });
+
+			const stall = new AbortController();
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			const keepAlive = () => {
+				clearTimeout(timer);
+				timer = setTimeout(() => stall.abort(), STALL_TIMEOUT_MS);
+			};
+
+			try {
+				keepAlive();
+				const response = await request(url, undefined, stall.signal);
+				if (response === undefined) return failed({ reason: 'network' });
+				if (!response.ok) {
+					await discardBody(response.body);
+					return failed({ reason: 'http-error', status: response.status });
+				}
+
+				const declared = Number(response.headers.get('content-length'));
+				const total = Number.isFinite(declared) && declared > 0 ? declared : undefined;
+				if (total !== undefined && total > maxBytes) {
+					await discardBody(response.body);
+					return err({ type: 'too-large', limitBytes: maxBytes });
+				}
+				if (response.body === null) return failed({ reason: 'network' });
+
+				const reader = response.body.getReader();
+				const stop = async (error: SegmentDownloadError) => {
+					await reader.cancel().catch(() => undefined);
+					return err(error);
+				};
+
+				let bytes = 0;
+				/** 先頭。ページでないと分かるまで書き出さずに溜める */
+				let head: Uint8Array<ArrayBuffer> | undefined = new Uint8Array(0);
+
+				for (;;) {
+					if (isCancelled()) return stop({ type: 'cancelled' });
+
+					const chunk = await reader.read();
+					keepAlive();
+					let part: Uint8Array<ArrayBuffer> | undefined = chunk.value;
+
+					if (head !== undefined) {
+						head = concat(head, part);
+						if (head.byteLength < WEB_PAGE_HEAD_BYTES && !chunk.done) continue;
+						if (looksLikeWebPage(head)) {
+							return stop({ type: 'fetch-failed', index: 0, failure: { reason: 'web-page' } });
+						}
+						part = head;
+						head = undefined;
+					}
+
+					if (part !== undefined && part.byteLength > 0) {
+						bytes += part.byteLength;
+						if (bytes > maxBytes) return stop({ type: 'too-large', limitBytes: maxBytes });
+						try {
+							await sink.write(part);
+						} catch {
+							return stop({ type: 'write-failed', index: 0 });
+						}
+						onProgress(bytes, total);
+					}
+					if (chunk.done) break;
+				}
+
+				// 空の応答を「保存しました」にしない
+				return bytes === 0 ? failed({ reason: 'network' }) : ok({ bytes });
+			} catch {
+				return failed({ reason: 'network' });
+			} finally {
+				clearTimeout(timer);
 			}
 		},
 	};

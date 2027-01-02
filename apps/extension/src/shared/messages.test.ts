@@ -4,6 +4,7 @@ import {
 	parseContentMessage,
 	parseOffscreenMessage,
 	parsePopupMessage,
+	parseRefererMessage,
 } from './messages';
 
 /**
@@ -280,7 +281,9 @@ describe('parseOffscreenMessage', () => {
 				container: 'mkv',
 			}),
 		).toBeUndefined();
+	});
 
+	it('動画ファイルではコンテナが無くてよい', () => {
 		expect(
 			parseOffscreenMessage({
 				kind: 'assembly-done',
@@ -288,7 +291,12 @@ describe('parseOffscreenMessage', () => {
 				objectUrl: 'blob:chrome-extension://x/abc',
 				bytes: 10,
 			}),
-		).toBeUndefined();
+		).toEqual({
+			kind: 'assembly-done',
+			taskId: 't1',
+			objectUrl: 'blob:chrome-extension://x/abc',
+			bytes: 10,
+		});
 	});
 
 	it('失敗の理由を通す', () => {
@@ -471,5 +479,65 @@ describe('parseAssemblyCommand', () => {
 		expect(parseAssemblyCommand({ kind: 'cancel-assembly' })).toBeUndefined();
 		expect(parseAssemblyCommand({ kind: 'release-object-url' })).toBeUndefined();
 		expect(parseAssemblyCommand({ kind: 'unknown' })).toBeUndefined();
+	});
+});
+
+describe('parseAssemblyCommand（動画ファイルと保存）', () => {
+	const command = {
+		kind: 'assemble',
+		taskId: 't1',
+		manifestUrl: 'https://cdn.example.com/v.mp4',
+		format: 'direct',
+		maxBytes: 100,
+		allowPrivateHosts: false,
+	};
+
+	it('動画ファイルの取得と Referer を通す', () => {
+		const observedReferrer = {
+			referrer: 'https://example.com/',
+			sourceUrl: 'https://cdn.example.com/v.mp4',
+		};
+
+		expect(parseAssemblyCommand({ ...command, observedReferrer })).toEqual({
+			...command,
+			observedReferrer,
+		});
+	});
+
+	it('Referer が読めなくても、取得は妨げない', () => {
+		expect(parseAssemblyCommand({ ...command, observedReferrer: { referrer: 1 } })).toEqual(
+			command,
+		);
+	});
+
+	it('名前を付けた保存は blob だけを通す', () => {
+		const save = { kind: 'save-object-url', objectUrl: 'blob:x', filename: 'a.mp4' };
+
+		expect(parseAssemblyCommand(save)).toEqual(save);
+		expect(parseAssemblyCommand({ ...save, objectUrl: 'https://a' })).toBeUndefined();
+		expect(parseAssemblyCommand({ ...save, filename: '' })).toBeUndefined();
+	});
+});
+
+describe('parseRefererMessage', () => {
+	const set = {
+		kind: 'set-referer',
+		tag: 1,
+		observedReferrer: { referrer: 'https://example.com/', sourceUrl: 'https://cdn.example.com/v' },
+	};
+
+	it('依頼を通す', () => {
+		expect(parseRefererMessage(set)).toEqual(set);
+		expect(parseRefererMessage({ kind: 'clear-referer', tag: 1 })).toEqual({
+			kind: 'clear-referer',
+			tag: 1,
+		});
+	});
+
+	it('形が合わないものは破棄する', () => {
+		expect(parseRefererMessage(undefined)).toBeUndefined();
+		expect(parseRefererMessage({ kind: 'assemble', tag: 1 })).toBeUndefined();
+		expect(parseRefererMessage({ ...set, tag: 0 })).toBeUndefined();
+		expect(parseRefererMessage({ ...set, observedReferrer: { referrer: 1 } })).toBeUndefined();
 	});
 });

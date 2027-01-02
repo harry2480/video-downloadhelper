@@ -2,20 +2,18 @@ import type { DownloaderPort, DownloadSnapshot } from '../shared/ports/download.
 import { err, ok } from '../shared/utils';
 
 /**
- * `chrome.downloads` による DownloaderPort の実装（要件定義 2.6）。
+ * DownloaderPort の実装（要件定義 2.6）。
  *
- * 保存先はブラウザ標準のダウンロード設定に従う。保存ダイアログは出さない
- * （ワンクリック保存。要件定義 2.5）。
+ * **`chrome.downloads.download` を使わない。** ダウンロード名に介入する拡張機能が
+ * 他に入っていると、そこへ渡した `filename` は捨てられ、オブジェクト URL の
+ * UUID がそのままファイル名になる（TS では拡張子も付かない）。
+ * 代わりに Offscreen Document で `<a download>` を押す。こちらの名前は残る。
+ *
+ * 保存先と、同名ファイルへの連番はブラウザの設定に従う。
  */
 
-/**
- * 失敗の分類に使うメッセージの断片。
- *
- * Promise 版の `chrome.downloads.download` は失敗時に reject し、
- * `chrome.runtime.lastError` は設定されない。分類はメッセージから行う。
- */
-const FILENAME_ERROR = /filename/i;
-const DENIED_ERROR = /blocked|forbidden|denied|not allowed/i;
+/** 保存が始まるのを待つ上限。ブラウザに止められると通知が来ない。 */
+const START_TIMEOUT_MS = 10_000;
 
 function toSnapshot(item: chrome.downloads.DownloadItem): DownloadSnapshot {
 	// totalBytes は不明なとき 0 が入る。0 のまま進捗率を出すと常に 0% になるため、
@@ -36,29 +34,44 @@ function toSnapshot(item: chrome.downloads.DownloadItem): DownloadSnapshot {
 	};
 }
 
-export function createDownloader(): DownloaderPort {
+/** 指定した URL の保存が始まるのを待つ。始まらなければ undefined。 */
+function waitForDownload(url: string): { id: Promise<number | undefined>; stop: () => void } {
+	let stop = () => {};
+	const id = new Promise<number | undefined>((resolve) => {
+		const onCreated = (item: chrome.downloads.DownloadItem) => {
+			if (item.url !== url) return;
+			stop();
+			resolve(item.id);
+		};
+		const timer = setTimeout(() => {
+			stop();
+			resolve(undefined);
+		}, START_TIMEOUT_MS);
+		stop = () => {
+			clearTimeout(timer);
+			chrome.downloads.onCreated.removeListener(onCreated);
+		};
+		chrome.downloads.onCreated.addListener(onCreated);
+	});
+	return { id, stop: () => stop() };
+}
+
+export function createDownloader(
+	save: (objectUrl: string, filename: string) => Promise<void>,
+): DownloaderPort {
 	return {
 		async start({ url, filename }) {
+			// 依頼より先に待ち始める。後からでは開始の通知を取りこぼす
+			const created = waitForDownload(url);
 			try {
-				const downloadId = await chrome.downloads.download({
-					url,
-					filename,
-					// 同名ファイルがあれば連番を振る。既存ファイルを黙って上書きしない
-					conflictAction: 'uniquify',
-					saveAs: false,
-				});
-
-				return ok(downloadId);
+				await save(url, filename);
 			} catch (error) {
-				const detail = String(error);
-
-				// **この文字列をユーザーへは出さない。** URL も出さない（要件定義 12 章）
-				console.warn('[vdh] ダウンロードを開始できませんでした');
-
-				if (FILENAME_ERROR.test(detail)) return err({ reason: 'invalid-filename' });
-				if (DENIED_ERROR.test(detail)) return err({ reason: 'denied' });
-				return err({ reason: 'unknown', detail });
+				created.stop();
+				return err({ reason: 'unknown', detail: String(error) });
 			}
+
+			const downloadId = await created.id;
+			return downloadId === undefined ? err({ reason: 'denied' }) : ok(downloadId);
 		},
 
 		async cancel(downloadId) {

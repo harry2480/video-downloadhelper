@@ -3,14 +3,13 @@ import type { Result } from '../utils';
 /**
  * ブラウザのダウンロード機能。
  *
- * 直接保存できるメディアは `chrome.downloads` に任せる（要件定義 2.6）。
+ * 取得と組み立ては Offscreen Document が終えており、ここは出来上がった
+ * ファイルをブラウザの保存先へ置くところだけを担う（要件定義 2.6）。
  * 実装は実行コンテキスト層が注入する。コアロジック層はこの interface だけを知る。
  */
 
 export type DownloadStartFailure =
-	/** ファイル名が受け付けられなかった */
-	| { reason: 'invalid-filename' }
-	/** 拡張機能の権限・ブラウザ設定で拒否された */
+	/** 依頼したのに保存が始まらなかった。ブラウザの設定などで拒否された */
 	| { reason: 'denied' }
 	/** それ以外。ブラウザからの文字列をそのまま持つ */
 	| { reason: 'unknown'; detail: string };
@@ -32,7 +31,7 @@ export type DownloadSnapshot = {
 };
 
 export type DownloaderPort = {
-	/** 保存を開始し、ブラウザのダウンロード ID を返す */
+	/** オブジェクト URL のファイルの保存を開始し、ブラウザのダウンロード ID を返す */
 	start: (request: {
 		url: string;
 		filename: string;

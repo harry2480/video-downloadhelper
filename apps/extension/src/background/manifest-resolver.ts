@@ -1,4 +1,5 @@
 import { analyzeMpd } from '../media/dash/analysis';
+import { observedReferrer } from '../media/detected-media.model';
 import { analyzeHlsManifest, withEstimatedSizes } from '../media/hls/analysis';
 import type { MediaFetcherPort } from '../shared/ports/media-fetcher.port';
 import type { DetectedMedia } from '../shared/types';
@@ -178,7 +179,7 @@ export class ManifestResolver {
 		media: DetectedMedia,
 		generation: number,
 	): Promise<ResolveOutcome> {
-		const fetched = await this.fetcher.fetchText(media.sourceUrl);
+		const fetched = await this.fetcher.fetchText(media.sourceUrl, observedReferrer(media));
 
 		if (!fetched.ok) {
 			if (fetched.reason === 'too-large') {

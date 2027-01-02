@@ -12,7 +12,7 @@ import type { AssemblerPort } from '../shared/ports/assembler.port';
  */
 
 const OFFSCREEN_PATH = 'src/offscreen/index.html';
-const JUSTIFICATION = 'HLS / DASH のセグメントを結合して保存用の Blob を作るため';
+const JUSTIFICATION = '動画を取得・結合して保存用の Blob を作るため';
 
 /**
  * 生成直後は受け手のスクリプトがまだ動いていないことがある。
@@ -26,7 +26,12 @@ const RETRY_INTERVAL_MS = 80;
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export function createOffscreenHost(): AssemblerPort {
+type OffscreenHost = AssemblerPort & {
+	/** 組み立て済みのファイルを、名前を付けて保存させる（`download.adapter.ts` が使う） */
+	save: (objectUrl: string, filename: string) => Promise<void>;
+};
+
+export function createOffscreenHost(): OffscreenHost {
 	let creating: Promise<void> | undefined;
 
 	async function ensureDocument(): Promise<void> {
@@ -90,8 +95,16 @@ export function createOffscreenHost(): AssemblerPort {
 				...(job.representationId !== undefined && { representationId: job.representationId }),
 				maxBytes: job.maxBytes,
 				allowPrivateHosts: job.allowPrivateHosts,
+				...(job.observedReferrer !== undefined && { observedReferrer: job.observedReferrer }),
 			});
 		},
+
+		async save(objectUrl, filename) {
+			// URL は発行した Document に属する。無ければ作り直しても保存できない
+			await send({ kind: 'save-object-url', objectUrl, filename });
+		},
+
+		isRunning: () => chrome.offscreen.hasDocument(),
 
 		async cancel(taskId) {
 			try {

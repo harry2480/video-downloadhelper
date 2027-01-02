@@ -1,3 +1,4 @@
+import { observedReferrer } from '../media/detected-media.model';
 import { downloadRejectionReason, resolveDownloadUrl } from '../media/downloadable';
 import { variantKey } from '../media/variant-selection';
 import type { MediaContainer } from '../processor/download-plan';
@@ -23,8 +24,8 @@ import type { MediaRegistry } from './media-registry';
  * Service Worker はいつ停止してもよく、再起動後は storage から復元する。
  * インスタンス変数へタスクを溜め込まないこと。
  *
- * Phase 1 は直接保存できるメディアのみを扱う。HLS のセグメント取得・結合は
- * Offscreen Document へ委譲する形で別途実装する。
+ * 取得はすべて Offscreen Document へ委譲する。動画ファイルも `chrome.downloads` へ
+ * 直接は渡さない。Referer を付けられず、ページが返っても動画として保存されるため。
  */
 
 /** 保持するタスク数の上限。超えたら終了済みの古いものから捨てる。 */
@@ -55,10 +56,9 @@ const MAX_TOTAL_BYTES = 64 * 1024 * 1024 * 1024;
 const MEDIA_GONE = 'メディアが見つかりませんでした（ページを再読み込みしてください）';
 const VARIANT_GONE = '選択した画質が見つかりませんでした（選び直してください）';
 const TOO_LARGE = '推定サイズが上限を超えるため保存できません';
-const ASSEMBLY_FAILED = 'セグメントの取得を開始できませんでした';
+const ASSEMBLY_FAILED = '取得を開始できませんでした';
 const LOST = 'ダウンロードの状況を取得できなくなりました';
 const START_FAILED = 'ダウンロードを開始できませんでした';
-const INVALID_FILENAME = 'ファイル名が受け付けられませんでした';
 const DENIED = 'ブラウザにダウンロードを拒否されました';
 
 export class DownloadManager {
@@ -191,7 +191,9 @@ export class DownloadManager {
 	 */
 	async refresh(): Promise<void> {
 		await this.enqueue(async () => {
-			const swept = this.sweepStale(await this.repository.findAll());
+			const tasks = await this.repository.findAll();
+			const isAssembling = tasks.some((task) => task.status === 'processing');
+			const swept = this.sweepStale(tasks, isAssembling && !(await this.assembler.isRunning()));
 			const ids = swept.tasks.filter(isActive).flatMap(toBrowserId);
 
 			if (ids.length === 0) {
@@ -209,7 +211,10 @@ export class DownloadManager {
 	 * 依頼の直前に Service Worker が停止すると `browserDownloadId` を持たない
 	 * アクティブなタスクが残り、問い合わせ対象にならないので永久に 0% で固まる。
 	 */
-	private sweepStale(tasks: DownloadTask[]): {
+	private sweepStale(
+		tasks: DownloadTask[],
+		assemblerLost: boolean,
+	): {
 		tasks: DownloadTask[];
 		changed: boolean;
 		changedTabs: Set<number>;
@@ -218,6 +223,11 @@ export class DownloadManager {
 		const now = this.now();
 
 		const next = tasks.map((task) => {
+			if (task.status === 'processing' && assemblerLost) {
+				changedTabs.add(task.tabId);
+				return markDownloadFailed(task, LOST);
+			}
+
 			// 組み立て中（HLS）は browserDownloadId を持たないまま長く走る。
 			// 掃除の対象は「依頼を出す直前で止まった」開始待ちだけにする
 			if (task.status !== 'queued') return task;
@@ -255,8 +265,12 @@ export class DownloadManager {
 
 			// **ブラウザへ渡した Blob を保存中のタスクは残す。**
 			// ここで手放すとオブジェクト URL を解放する者が居なくなり、
-			// 解放すれば読み込み中の保存が壊れる。完了を見届けてから解放する
-			const [retained, dropped] = partition(own.mine, holdsBlobDownload);
+			// 解放すれば読み込み中の保存が壊れる。完了を見届けてから解放する。
+			// 動画ファイルの取得も、ページを閉じたからといって止めない
+			const [retained, dropped] = partition(
+				own.mine,
+				(task) => holdsBlobDownload(task) || (task.outlivesTab === true && isActive(task)),
+			);
 
 			await this.repository.saveAll([...own.others, ...retained]);
 			this.onTasksChanged(tabId, []);
@@ -325,7 +339,7 @@ export class DownloadManager {
 		taskId: string,
 		objectUrl: string,
 		bytes: number,
-		container: MediaContainer,
+		container: MediaContainer | undefined,
 	): Promise<void> {
 		await this.enqueue(async () => {
 			const tasks = await this.repository.findAll();
@@ -339,10 +353,12 @@ export class DownloadManager {
 
 			// **拡張子は出来上がったものに合わせる。** タスクを作る時点では
 			// Media Playlist を読んでいないため、HLS は一律 .ts になっている。
-			// fMP4 を .ts で保存すると、プレイヤーが開けないファイルになる
+			// fMP4 を .ts で保存すると、プレイヤーが開けないファイルになる。
+			// 動画ファイルは名前を決めた時点で拡張子が確定している
 			const ready: DownloadTask = {
 				...target,
-				filename: withExtension(target.filename, container),
+				filename:
+					container === undefined ? target.filename : withExtension(target.filename, container),
 				objectUrl,
 				totalBytes: bytes,
 				progress: 100,
@@ -364,10 +380,9 @@ export class DownloadManager {
 	}
 
 	/**
-	 * 取得を始める。直接保存できるものはブラウザへ、HLS / DASH は Offscreen へ渡す。
+	 * 取得を始める。実際の取得と結合は Offscreen が行う。
 	 *
-	 * セグメントを取得して結合する必要があり、`URL.createObjectURL` が
-	 * 使えない Service Worker では完結しない（要件定義 2.6）。
+	 * `URL.createObjectURL` が使えない Service Worker では完結しない（要件定義 2.6）。
 	 */
 	private async beginTask(
 		task: DownloadTask,
@@ -375,12 +390,8 @@ export class DownloadManager {
 		variant: MediaVariant | undefined,
 		url: string,
 	): Promise<void> {
-		// 直接保存できるものはブラウザへ渡す。セグメントを集める必要があるのは
-		// HLS と DASH だけ
-		if (media.type !== 'hls' && media.type !== 'dash') {
-			await this.begin(task, url);
-			return;
-		}
+		const referrer = observedReferrer(media);
+		const format = media.type === 'hls' || media.type === 'dash' ? media.type : 'direct';
 
 		// 取りかかる前に見込みで弾く。組み立て中にも実測で打ち切る
 		const estimated = variant?.estimatedSize ?? media.estimatedSize;
@@ -391,7 +402,11 @@ export class DownloadManager {
 
 		// **依頼と同時に processing にする。** 最初の進捗が届くまで queued のままだと、
 		// 開始待ちの掃除（`sweepStale`）に巻き込まれて取得済みのデータが無駄になる
-		await this.mark(task.id, (current) => ({ ...current, status: 'processing' }));
+		await this.mark(task.id, (current) => ({
+			...current,
+			status: 'processing',
+			...(format === 'direct' && { outlivesTab: true }),
+		}));
 
 		try {
 			await this.assembler.start({
@@ -399,7 +414,7 @@ export class DownloadManager {
 				// **DASH は MPD を読み直して計画を組み立てる。** variant の URL は
 				// 初期化セグメントを指すため、マニフェストとしては使えない
 				manifestUrl: media.type === 'dash' ? media.sourceUrl : url,
-				format: media.type,
+				format,
 				...(media.type === 'hls' &&
 					variant?.audioUrl !== undefined && {
 						audioManifestUrl: variant.audioUrl,
@@ -410,6 +425,7 @@ export class DownloadManager {
 				// ページが差し替えられない値で判断する。公開ページから
 				// LAN やループバックを叩かせないため
 				allowPrivateHosts: isPrivateHostUrl(media.sourceUrl),
+				...(referrer !== undefined && { observedReferrer: referrer }),
 			});
 		} catch {
 			await this.failTask(task.id, ASSEMBLY_FAILED);
@@ -614,8 +630,6 @@ function lookupVariant(media: DetectedMedia | undefined, key: string | undefined
 
 function describe(failure: DownloadStartFailure): string {
 	switch (failure.reason) {
-		case 'invalid-filename':
-			return INVALID_FILENAME;
 		case 'denied':
 			return DENIED;
 		default:
